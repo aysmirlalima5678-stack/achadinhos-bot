@@ -37,7 +37,7 @@ export async function relatorioGanhos(qual = 'ontem') {
   const fim = qual === 'hoje' ? Math.floor(Date.now() / 1000) : inicioDoDia(0) - 1;
   const nos = await buscarConversoes(inicio, fim);
 
-  let comissao = 0, cancelada = 0, pedidos = 0, cancelados = 0, itens = 0, vendido = 0;
+  let comissao = 0, cancelada = 0, pedidos = 0, cancelados = 0, itens = 0, vendido = 0, naoPagos = 0, comissaoNaoPaga = 0;
   const status = {};
   const porProduto = {};
   for (const n of nos) {
@@ -46,11 +46,14 @@ export async function relatorioGanhos(qual = 'ontem') {
       const st = String(o.orderStatus || 'PENDING').toUpperCase();
       status[st] = (status[st] || 0) + 1;
       const cancel = st === 'CANCELLED';
+      const naoPago = st === 'UNPAID'; // o painel da Shopee não conta pedido ainda não pago
       if (cancel) cancelados++;
+      if (naoPago) naoPagos++;
       for (const it of o.items || []) {
         const c = Number(it.itemTotalCommission || 0);
         const q = Number(it.qty || 1);
         if (cancel) { cancelada += c; continue; }
+        if (naoPago) { comissaoNaoPaga += c; continue; }
         comissao += c;
         itens += q;
         vendido += Number(it.actualAmount) > 0 ? Number(it.actualAmount) : Number(it.itemPrice || 0) * q;
@@ -63,7 +66,7 @@ export async function relatorioGanhos(qual = 'ontem') {
   }
 
   const dia = new Date((inicio - FUSO_OFFSET) * 1000 + FUSO_OFFSET * 1000).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
-  if (!pedidos) return `📊 *Conversões de ${qual} (${dia})*\n\nNenhuma conversão pelos seus links ${qual === 'hoje' ? 'até agora' : 'nesse dia'}.`;
+  if (!(pedidos - cancelados - naoPagos) && !naoPagos) return `📊 *Conversões de ${qual} (${dia})*\n\nNenhuma conversão pelos seus links ${qual === 'hoje' ? 'até agora' : 'nesse dia'}.`;
 
   const nomesStatus = { COMPLETED: '✅ Concluídos', PENDING: '⏳ Pendentes', UNPAID: '💳 Não pagos', CANCELLED: '❌ Cancelados' };
   const top = Object.entries(porProduto).sort((a, b) => b[1].c - a[1].c).slice(0, 5);
@@ -72,10 +75,12 @@ export async function relatorioGanhos(qual = 'ontem') {
     '',
     `💰 *Total de comissões: ${reais(comissao)}*`,
     `🧾 Valor dos pedidos: ${reais(vendido)}`,
-    `🛒 Pedidos: ${pedidos - cancelados}${cancelados ? ` (+ ${cancelados} cancelados, ${reais(cancelada)} que não contam)` : ''}`,
+    `🛒 Pedidos: ${pedidos - cancelados - naoPagos}`,
+    ...(naoPagos ? [`💳 Aguardando pagamento: ${naoPagos} (+ ${reais(comissaoNaoPaga)} se forem pagos)`] : []),
+    ...(cancelados ? [`❌ Cancelados: ${cancelados} (${reais(cancelada)} que não contam)`] : []),
     `📦 Itens vendidos: ${itens}`,
     '',
-    Object.entries(status).map(([k, v]) => `${nomesStatus[k] || k}: ${v}`).join('\n'),
+    Object.entries(status).filter(([k]) => k !== 'UNPAID' && k !== 'CANCELLED').map(([k, v]) => `${nomesStatus[k] || k}: ${v}`).join('\n'),
     '',
     '🏆 *Produtos que mais renderam:*',
     ...top.map(([nome, x], i) => `${i + 1}. ${nome} (${x.q}x) - ${reais(x.c)}`),
