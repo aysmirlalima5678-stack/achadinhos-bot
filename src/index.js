@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import cron from 'node-cron';
 import { buscarProdutos, resolverLoja, expandirLink, extrairIds, buscarProdutoPorId, gerarLinkAfiliado, extrairLojaRelampago, buscarRelampagoDaLoja } from './shopee.js';
 import { conectar, acharGrupo, enviar, aoReceberMensagem, aoGuardarMensagem, idsDosGrupos } from './whatsapp.js';
-import { guardar, buscarParecida, exemplosDeEstilo, totalDoGrupo, lerExportacao, salvarAgora, CHAT_IMPORTADO, buscarPorLink, nomeDoProdutoNoPost } from './memoria.js';
+import { guardar, buscarParecida, totalDoGrupo, lerExportacao, salvarAgora, CHAT_IMPORTADO, buscarPorLink, nomeDoProdutoNoPost, precoPostado } from './memoria.js';
 import { modoRedator, escolherEEscrever, escreverEscolhidos, temDoisPrecos } from './redator.js';
+import { relatorioGanhos } from './ganhos.js';
 
 const FUSO = 'America/Sao_Paulo';
 const ARQ_ENVIADOS = 'enviados.json';
@@ -23,9 +24,9 @@ const reais = (v) => Number(v).toLocaleString('pt-BR', { style: 'currency', curr
 function mensagemSimples(p) {
   const precos = temDoisPrecos(p)
     ? [`💰 *Por: ${reais(p.precoPix)} no Pix*`, `💳 *${reais(p.precoCartao)} no cartão*`]
-    : [`💰 *Por: ${reais(p.precoFinal)}*`];
+    : [`💰 *Por: ${reais(p.precoFinal)}* 🔥`];
   return [
-    `💗 *${p.productName.trim()}*`,
+    `💜 *${p.productName.trim()}*`,
     '',
     ...precos,
     '✈️ *Impostos calculados no carrinho*',
@@ -37,7 +38,7 @@ function mensagemSimples(p) {
 // ---------- Memória do grupo oficial (só leitura) ----------
 let idsOficiais = [CHAT_IMPORTADO]; // mensagens importadas do arquivo + grupo oficial ao vivo
 
-/** Marca nos produtos se ela já postou o mesmo produto no grupo oficial e devolve exemplos do estilo dela. */
+/** Marca nos produtos se ela já postou o mesmo produto no grupo oficial (para usar as informações do post). */
 function contextoDaMemoria(produtos) {
   let achados = 0;
   for (const p of produtos) {
@@ -45,8 +46,38 @@ function contextoDaMemoria(produtos) {
     const m = buscarParecida(p.productName, idsOficiais);
     if (m) { p.mensagemAnterior = m.texto.slice(0, 1500); achados++; }
   }
-  if (achados) console.log(`📚 ${achados} produto(s) já postados antes no grupo oficial: vou reaproveitar o texto.`);
-  return exemplosDeEstilo(idsOficiais, 5);
+}
+
+// ---------- Histórico de preços (para saber se o preço está bom de verdade) ----------
+const ARQ_HIST = 'precos-historico.json';
+function lerHist() { try { return JSON.parse(fs.readFileSync(ARQ_HIST, 'utf8')); } catch { return {}; } }
+const hojeISO = () => new Date().toLocaleDateString('sv-SE', { timeZone: FUSO }); // 2026-11-30
+
+/** Guarda o menor preço do dia de cada produto e devolve o menor preço dos últimos 60 dias. */
+function registrarPreco(hist, itemId, preco) {
+  const dia = hojeISO();
+  const lista = (hist[itemId] ||= []);
+  const hoje = lista.find((x) => x.d === dia);
+  if (hoje) hoje.p = Math.min(hoje.p, preco); else lista.push({ d: dia, p: preco });
+  const limite = new Date(Date.now() - 60 * 86400000).toLocaleDateString('sv-SE', { timeZone: FUSO });
+  hist[itemId] = lista.filter((x) => x.d >= limite);
+  const antigos = hist[itemId].filter((x) => x.d !== dia);
+  return { menor: antigos.length ? Math.min(...antigos.map((x) => x.p)) : null, dias: antigos.length };
+}
+
+/** Chave do produto pelo nome (para não repetir o mesmo produto vindo de outro anúncio). */
+const chaveNome = (nome) => 'nome:' + String(nome).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/\[[^\]]*\]/g, ' ').replace(/[^a-z0-9]+/g, ' ').split(' ')
+  .filter((w) => w.length > 2 && !/^\d+(ml|g)?$/.test(w)).slice(0, 6).join(' ');
+
+/** Já mandou esse produto? Só manda de novo se baixou pelo menos 3%. */
+function bloqueadoPorRepeticao(enviados, chave, preco) {
+  const antes = enviados[chave];
+  if (!antes) return { bloqueado: false };
+  if (typeof antes !== 'object') return { bloqueado: Date.now() - Number(antes) < 30 * 86400000 };
+  const pa = Number(antes.preco);
+  if (!(pa > 0) || preco > pa * 0.97) return { bloqueado: true };
+  return { bloqueado: false, baixouDe: pa };
 }
 
 /** Busca os candidatos SOMENTE nas lojas autorizadas. */
@@ -65,25 +96,33 @@ async function coletarCandidatos(config) {
   }
 
   const candidatos = new Map();
+  const hist = lerHist();
+  const motivos = { repetido: 0, caroVsGrupo: 0, caroVsHistorico: 0 };
   const considerar = (lista) => {
     for (const p of lista) {
       p.precoFinal = Number(p.priceMin ?? p.price ?? 0);
       if (!lojasOk.has(String(p.shopId))) continue; // regra: só lojas autorizadas
       if (!p.offerLink || !p.precoFinal) continue;
-      // Já mandado? Só manda de novo se estiver MAIS BARATO que da última vez
-      const antes = enviados[p.itemId];
-      if (antes) {
-        if (typeof antes !== 'object') {
-          // registro antigo (sem preço): bloqueia só por 1 dia
-          if (Date.now() - Number(antes) < 86400000) continue;
-        } else {
-          const precoAntes = Number(antes.preco);
-          if (!(precoAntes > 0) || p.precoFinal >= precoAntes) continue;
-          p.precoAnteriorEnviado = precoAntes;
-        }
-      }
+      const { menor, dias } = registrarPreco(hist, String(p.itemId), p.precoFinal);
       if (p.precoFinal > f.precoMaximo) continue;
       if (Number(p.ratingStar || 5) < f.notaMinima) continue;
+      // 1) Não repetir: nem o mesmo anúncio, nem o mesmo produto em outro anúncio (a não ser que tenha baixado)
+      const r1 = bloqueadoPorRepeticao(enviados, String(p.itemId), p.precoFinal);
+      const r2 = bloqueadoPorRepeticao(enviados, chaveNome(p.productName), p.precoFinal);
+      if (r1.bloqueado || r2.bloqueado) { motivos.repetido++; continue; }
+      if (r1.baixouDe || r2.baixouDe) p.precoAnteriorEnviado = r1.baixouDe || r2.baixouDe;
+      // 2) Comparar com o preço que ela já postou no grupo (últimos 4 meses)
+      const postado = precoPostado(p.productName, idsOficiais, 120);
+      if (postado && p.precoFinal > postado * 1.1) { motivos.caroVsGrupo++; continue; }
+      if (postado) p.precoPostado = postado;
+      // 3) Comparar com o menor preço visto nos últimos 60 dias (quando já tem histórico)
+      if (menor && dias >= 3 && p.precoFinal > menor * 1.08) { motivos.caroVsHistorico++; continue; }
+      if (menor) p.menorPrecoVisto = menor;
+      // mesmo produto em vários anúncios: fica com o mais barato
+      const ch = chaveNome(p.productName);
+      const jaTem = [...candidatos.values()].find((x) => chaveNome(x.productName) === ch);
+      if (jaTem && jaTem.precoFinal <= p.precoFinal) continue;
+      if (jaTem) candidatos.delete(String(jaTem.itemId));
       candidatos.set(String(p.itemId), p);
     }
   };
@@ -117,6 +156,8 @@ async function coletarCandidatos(config) {
     catch (e) { console.log(`⚠️  "${palavra}": ${e.message}`); }
   }
 
+  fs.writeFileSync(ARQ_HIST, JSON.stringify(hist));
+  console.log(`   (filtrados: ${motivos.repetido} repetidos sem baixar, ${motivos.caroVsGrupo} mais caros que no grupo, ${motivos.caroVsHistorico} acima do menor preço recente)`);
   return [...candidatos.values()];
 }
 
@@ -130,13 +171,14 @@ async function prepararMensagens(config) {
   const modo = modoRedator(config);
   if (modo !== 'simples') {
     try {
-      const exemplos = contextoDaMemoria(candidatos);
-      const escolhidos = await escolherEEscrever(candidatos, { maximo: max, modelo: config.modeloClaude, modo, exemplos });
+      contextoDaMemoria(candidatos);
+      const escolhidos = await escolherEEscrever(candidatos, { maximo: max, modelo: config.modeloClaude, modo });
       escolhidos.forEach((e) => console.log(`   ✔ ${e.produto.productName.slice(0, 60)}: ${e.motivo}`));
       return escolhidos;
     } catch (e) {
-      // Ex.: limite do plano esgotado. Não fica sem nada: manda a versão simples.
-      console.log(`⚠️  O Claude não conseguiu escrever agora (${e.message}). Mandando a versão simples.`);
+      // Sem o Claude não dá para julgar se a oferta é boa: melhor não mandar nada nesta rodada.
+      console.log(`⚠️  O Claude não conseguiu escolher agora (${e.message}). Nenhuma oferta nesta rodada.`);
+      return [];
     }
   }
   // Versão simples: pega os de maior desconto, só com nome, preço e link
@@ -159,6 +201,7 @@ async function rodada() {
   for (const { produto, mensagem } of itens) {
     await enviar(grupoId, mensagem, produto.imageUrl);
     enviados[produto.itemId] = { ts: Date.now(), preco: produto.precoFinal };
+    enviados[chaveNome(produto.productName)] = { ts: Date.now(), preco: produto.precoFinal };
     salvarEnviados(enviados);
     await new Promise((r) => setTimeout(r, 4000 + Math.random() * 4000));
   }
@@ -186,6 +229,14 @@ async function tratarLinks(grupoId, texto, msg) {
     geracao++;
     console.log('⏹️  Envios interrompidos a pedido.');
     await enviar(grupoId, '⏹️ Parei os envios.', null, msg);
+    return;
+  }
+  // "ganhos" (ontem) ou "ganhos hoje": relatório de comissões
+  const pedidoGanhos = texto.match(/^\s*(ganhos?|comiss(?:[aã]o|[oõ]es)|relat[oó]rio)\s*(hoje|ontem)?\s*[.!?]*\s*$/i);
+  if (pedidoGanhos) {
+    const qual = (pedidoGanhos[2] || 'ontem').toLowerCase();
+    try { await enviar(grupoId, await relatorioGanhos(qual), null, msg); }
+    catch (e) { await enviar(grupoId, `⚠️ Não consegui buscar os ganhos agora (${e.message}).`, null, msg); }
     return;
   }
   const minhaGeracao = geracao;
@@ -247,10 +298,9 @@ async function tratarLinks(grupoId, texto, msg) {
         const palavras = nome.toLowerCase().split(/[^a-z0-9à-ú]+/i).filter((w) => w.length > 2);
         const nota = (p) => palavras.filter((w) => p.productName.toLowerCase().includes(w)).length;
         const melhor = lista
-          .filter((p) => !lojas.size || lojas.has(String(p.shopId)))
           .sort((a, b) => nota(b) - nota(a))[0];
         if (melhor && nota(melhor) >= Math.min(2, palavras.length)) ids = { shopId: String(melhor.shopId), itemId: String(melhor.itemId) };
-        else console.log('   ⚠️  Não achei esse produto nas lojas autorizadas.');
+        else console.log('   ⚠️  Não achei esse produto na Shopee pelo nome.');
       }
     }
 
@@ -288,10 +338,6 @@ async function tratarLinks(grupoId, texto, msg) {
       continue;
     }
 
-    if (lojas.size && !lojas.has(String(ids.shopId))) {
-      await enviar(grupoId, '⛔ Esse produto não é de nenhuma loja autorizada, então não preparei o rascunho.', null, msg);
-      continue;
-    }
     const p = await buscarProdutoPorId(ids).catch(() => null);
     if (!p?.offerLink) {
       await enviar(grupoId, '⚠️ Não encontrei esse produto no programa de afiliados da Shopee.', null, msg);
@@ -324,7 +370,8 @@ async function tratarLinks(grupoId, texto, msg) {
     let itens;
     try {
       if (modo === 'simples') throw new Error('modo simples');
-      itens = await escreverEscolhidos(lote, { modelo: config.modeloClaude, modo, relampago, exemplos: contextoDaMemoria(lote) });
+      contextoDaMemoria(lote);
+      itens = await escreverEscolhidos(lote, { modelo: config.modeloClaude, modo, relampago });
     } catch (e) {
       console.log(`⚠️  O Claude não conseguiu escrever agora (${e.message}). Mandando a versão simples.`);
       itens = lote.map((p) => ({ produto: p, mensagem: (relampago ? '⚡ *Oferta relâmpago*\n\n' : '') + mensagemSimples(p) }));
@@ -345,10 +392,6 @@ async function tratarLinks(grupoId, texto, msg) {
  */
 async function tratarListaRelampago(grupoId, shopId, link, lojas, config, msg) {
   const minhaGeracao = geracao;
-  if (lojas.size && !lojas.has(String(shopId))) {
-    await enviar(grupoId, '⛔ Essa loja não está na lista de lojas autorizadas.', null, msg);
-    return true;
-  }
   let lista;
   try {
     lista = await buscarRelampagoDaLoja(shopId);
@@ -390,7 +433,8 @@ async function tratarListaRelampago(grupoId, shopId, link, lojas, config, msg) {
     let itens;
     try {
       if (modo === 'simples') throw new Error('modo simples');
-      itens = await escreverEscolhidos(lote, { modelo: config.modeloClaude, modo, relampago: true, exemplos: contextoDaMemoria(lote) });
+      contextoDaMemoria(lote);
+      itens = await escreverEscolhidos(lote, { modelo: config.modeloClaude, modo, relampago: true });
     } catch (e) {
       console.log(`⚠️  O Claude não conseguiu escrever agora (${e.message}). Mandando a versão simples.`);
       itens = lote.map((p) => ({ produto: p, mensagem: '⚡ *Oferta relâmpago*\n\n' + mensagemSimples(p) }));

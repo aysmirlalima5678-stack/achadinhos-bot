@@ -5,7 +5,7 @@ import fs from 'node:fs';
 
 const ENDPOINT = 'https://open-api.affiliate.shopee.com.br/graphql';
 
-async function chamarApi(query, variables = {}) {
+export async function chamarApi(query, variables = {}) {
   const appId = process.env.SHOPEE_APP_ID;
   const secret = process.env.SHOPEE_SECRET;
   if (!appId || !secret) {

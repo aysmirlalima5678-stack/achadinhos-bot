@@ -88,7 +88,7 @@ Com o robô ligado (`./robo.sh`), **cole um link da Shopee no grupo Crônicas da
   abrir a lista e manda **um rascunho para cada produto** (até 60). Se a Shopee bloquear, ele avisa e manda
   o seu link de afiliada da lista inteira.
 - **Outros links de lista** (página da loja, cupom) → o robô responde com o **seu link de afiliada**.
-- Produto de loja que não está na lista autorizada → o robô avisa e não faz o rascunho.
+- Link de **qualquer loja** vira rascunho (a lista de lojas autorizadas vale só para as rodadas automáticas).
 
 ## Atalho "relampago" no Chrome (copia só os produtos de "Disponível agora")
 **Criar o atalho (uma vez só):**
@@ -130,3 +130,15 @@ O robô **lê** (nunca escreve) o grupo **Skincare & K-Beauty** e guarda as suas
 3. Entre no Ubuntu: `proot-distro login ubuntu` → `cd /root/achadinhos-bot && git pull`
 4. Copie e importe: `cp /sdcard/Download/_chat.txt historico.txt && npm run importar`
 5. `exit` e ligue o robô com `./robo.sh`.
+
+## Ver os ganhos (comissões)
+Escreva no grupo **Crônicas da Milla**:
+- **ganhos** → ganhos de **ontem** (pedidos, comissão estimada, produtos que mais renderam)
+- **ganhos hoje** → ganhos de hoje até agora
+
+## Como o robô escolhe as ofertas automáticas
+- Só lojas autorizadas, e só ofertas que o Claude considera boas de verdade (o "desconto" do anúncio não basta).
+- Não repete o mesmo produto (nem em outro anúncio) a não ser que o preço tenha baixado pelo menos 3%.
+- Pula o produto se estiver mais de 10% mais caro do que você já postou no grupo nos últimos 4 meses.
+- Guarda o preço de cada produto todo dia e pula se estiver mais de 8% acima do menor preço dos últimos 60 dias.
+- Se o Claude não conseguir escolher (ex.: limite do plano), não manda nada naquela rodada.

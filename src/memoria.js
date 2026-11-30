@@ -140,3 +140,33 @@ export function nomeDoProdutoNoPost(texto) {
   }
   return null;
 }
+
+/** Valor em reais de um texto tipo "R$ 1.234,56" ou "R$ 87". */
+function valor(t) {
+  const m = String(t).match(/R\$\s*([\d.]+(?:,\d{1,2})?)/);
+  return m ? Number(m[1].replace(/\./g, '').replace(',', '.')) : NaN;
+}
+
+/**
+ * Menor preço que ela já postou para esse produto nos últimos `dias` dias (no grupo oficial).
+ * Usa o preço "normal" (cartão) do post: linha 💳 se existir, senão a linha do "Por".
+ */
+export function precoPostado(nomeProduto, chats, dias = 120) {
+  const alvo = [...new Set(palavrasChave(nomeProduto))];
+  if (alvo.length < 2) return null;
+  const set = new Set(chats);
+  const desde = Date.now() / 1000 - dias * 86400;
+  let menor = null;
+  for (const m of carregar().msgs) {
+    if (!set.has(m.chat) || m.ts < desde) continue;
+    const ps = new Set(limpar(m.texto.slice(0, 500)).split(' '));
+    const comum = alvo.filter((w) => ps.has(w)).length;
+    if (comum < 2 || comum / alvo.length < 0.6) continue;
+    const linhas = m.texto.split('\n');
+    const cartao = linhas.find((l) => /💳/.test(l) && /R\$/.test(l));
+    const por = linhas.find((l) => /por/i.test(l) && /R\$/.test(l));
+    const v = valor(cartao || por || '');
+    if (v > 0 && (menor === null || v < menor)) menor = v;
+  }
+  return menor;
+}
