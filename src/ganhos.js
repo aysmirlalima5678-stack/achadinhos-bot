@@ -37,7 +37,7 @@ export async function relatorioGanhos(qual = 'ontem') {
   const fim = qual === 'hoje' ? Math.floor(Date.now() / 1000) : inicioDoDia(0) - 1;
   const nos = await buscarConversoes(inicio, fim);
 
-  let comissao = 0, cancelada = 0, pedidos = 0, cancelados = 0, itens = 0;
+  let comissao = 0, cancelada = 0, pedidos = 0, cancelados = 0, itens = 0, vendido = 0;
   const status = {};
   const porProduto = {};
   for (const n of nos) {
@@ -53,6 +53,7 @@ export async function relatorioGanhos(qual = 'ontem') {
         if (cancel) { cancelada += c; continue; }
         comissao += c;
         itens += q;
+        vendido += Number(it.actualAmount) > 0 ? Number(it.actualAmount) : Number(it.itemPrice || 0) * q;
         const nome = String(it.itemName || 'Produto').slice(0, 45);
         porProduto[nome] ??= { q: 0, c: 0 };
         porProduto[nome].q += q;
@@ -62,14 +63,15 @@ export async function relatorioGanhos(qual = 'ontem') {
   }
 
   const dia = new Date((inicio - FUSO_OFFSET) * 1000 + FUSO_OFFSET * 1000).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
-  if (!pedidos) return `📊 *Ganhos de ${qual} (${dia})*\n\nNenhum pedido pelos seus links ${qual === 'hoje' ? 'até agora' : 'nesse dia'}.`;
+  if (!pedidos) return `📊 *Conversões de ${qual} (${dia})*\n\nNenhuma conversão pelos seus links ${qual === 'hoje' ? 'até agora' : 'nesse dia'}.`;
 
   const nomesStatus = { COMPLETED: '✅ Concluídos', PENDING: '⏳ Pendentes', UNPAID: '💳 Não pagos', CANCELLED: '❌ Cancelados' };
   const top = Object.entries(porProduto).sort((a, b) => b[1].c - a[1].c).slice(0, 5);
   return [
-    `📊 *Ganhos de ${qual} (${dia})*`,
+    `📊 *Conversões de ${qual} (${dia})*`,
     '',
-    `💰 *Comissão estimada: ${reais(comissao)}*`,
+    `💰 *Total de comissões: ${reais(comissao)}*`,
+    `🧾 Valor dos pedidos: ${reais(vendido)}`,
     `🛒 Pedidos: ${pedidos - cancelados}${cancelados ? ` (+ ${cancelados} cancelados, ${reais(cancelada)} que não contam)` : ''}`,
     `📦 Itens vendidos: ${itens}`,
     '',
