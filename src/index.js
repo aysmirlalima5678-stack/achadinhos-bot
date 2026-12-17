@@ -80,6 +80,43 @@ function bloqueadoPorRepeticao(enviados, chave, preco) {
   return { bloqueado: false, baixouDe: pa };
 }
 
+let lojasAutorizadasRodada = new Map();
+let falhaDoClaude = null;
+let ultimoAvisoFalha = 0;
+
+/** Tamanhos do nome (ex.: "50ml", "125g") para não confundir versões. */
+const tamanhos = (t) => new Set((String(t).toLowerCase().match(/\d+\s?(ml|g)\b/g) || []).map((x) => x.replace(/\s/g, '')));
+const palavrasNome = (t) => new Set(String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/\[[^\]]*\]/g, ' ').split(/[^a-z0-9+]+/).filter((w) => w.length > 2 && !/^\d+(ml|g)?$/.test(w)));
+
+/** É o mesmo produto? (as palavras do nome batem e o tamanho, se houver, é igual) */
+function mesmoProduto(a, b) {
+  const A = palavrasNome(a), B = palavrasNome(b);
+  if (!A.size || !B.size) return false;
+  const comum = [...A].filter((w) => B.has(w)).length;
+  if (comum / Math.min(A.size, B.size) < 0.8) return false;
+  const ta = tamanhos(a), tb = tamanhos(b);
+  return !(ta.size && tb.size && ![...ta].some((x) => tb.has(x)));
+}
+
+/** Procura o mesmo produto mais barato nas lojas autorizadas e troca o anúncio, se achar. */
+async function trocarPeloMaisBarato(p) {
+  const termo = [...palavrasNome(p.productName)].slice(0, 6).join(' ');
+  if (!termo) return;
+  try {
+    const lista = await buscarProdutos({ palavraChave: termo, ordem: 4, limite: 50 });
+    const melhor = lista
+      .map((x) => ({ ...x, precoFinal: Number(x.priceMin ?? x.price ?? 0) }))
+      .filter((x) => x.precoFinal > 0 && x.offerLink && lojasAutorizadasRodada.has(String(x.shopId)) && mesmoProduto(p.productName, x.productName))
+      .sort((a, b) => a.precoFinal - b.precoFinal)[0];
+    if (melhor && melhor.precoFinal < p.precoFinal * 0.99 && String(melhor.itemId) !== String(p.itemId)) {
+      console.log(`   🔁 Mais barato em outra loja: ${p.productName.slice(0, 40)} R$ ${p.precoFinal} → R$ ${melhor.precoFinal} (${lojasAutorizadasRodada.get(String(melhor.shopId))})`);
+      Object.assign(p, { itemId: melhor.itemId, shopId: melhor.shopId, shopName: melhor.shopName, offerLink: melhor.offerLink,
+        imageUrl: melhor.imageUrl || p.imageUrl, precoFinal: melhor.precoFinal, priceDiscountRate: melhor.priceDiscountRate });
+    }
+  } catch (e) { console.log(`   ⚠️  Comparação entre lojas: ${e.message}`); }
+}
+
 /** Busca os candidatos SOMENTE nas lojas autorizadas. */
 async function coletarCandidatos(config) {
   const f = config.filtros;
@@ -95,6 +132,7 @@ async function coletarCandidatos(config) {
     } catch (e) { console.log(`⚠️  ${loja.nome}: ${e.message}`); }
   }
 
+  lojasAutorizadasRodada = lojasOk;
   const candidatos = new Map();
   const hist = lerHist();
   const motivos = { repetido: 0, caroVsGrupo: 0, caroVsHistorico: 0 };
@@ -130,13 +168,18 @@ async function coletarCandidatos(config) {
   // 2) Produtos de cada loja (mais vendidos + maior desconto/relevância)
   for (const [shopId, nome] of lojasOk) {
     let total = 0, nomeShopee = '';
-    for (const ordem of [1, 5]) { // 1 = relevância, 5 = maior comissão
-      try {
-        const lista = await buscarProdutos({ shopId, ordem, limite: f.candidatosPorLoja });
-        total += lista.length;
-        nomeShopee ||= lista[0]?.shopName || '';
-        considerar(lista);
-      } catch (e) { console.log(`⚠️  ${nome}: ${e.message}`); }
+    // Várias páginas e ordenações: relevância (1), menor preço (4) e maior comissão (5)
+    for (const ordem of [1, 4, 5]) {
+      for (let pagina = 1; pagina <= (f.paginasPorLoja || 3); pagina++) {
+        try {
+          const lista = await buscarProdutos({ shopId, ordem, limite: f.candidatosPorLoja, pagina });
+          total += lista.length;
+          nomeShopee ||= lista[0]?.shopName || '';
+          considerar(lista);
+          if (lista.length < f.candidatosPorLoja) break; // acabaram as páginas
+        } catch (e) { console.log(`⚠️  ${nome}: ${e.message}`); break; }
+        await new Promise((r) => setTimeout(r, 300));
+      }
     }
     if (!total) {
       // Plano B: busca pelo nome da loja e fica só com os produtos dessa loja
@@ -161,23 +204,40 @@ async function coletarCandidatos(config) {
   return [...candidatos.values()];
 }
 
+/** Nota de "quão boa é a oferta", calculada com dados reais (não só o desconto do anúncio). */
+function notaDaOferta(p) {
+  let n = 0;
+  if (p.precoPostado) n += (1 - p.precoFinal / p.precoPostado) * 100;          // mais barato que ela já postou
+  if (p.menorPrecoVisto && p.precoFinal <= p.menorPrecoVisto * 1.01) n += 15;  // no menor preço recente
+  if (p.precoAnteriorEnviado) n += 20;                                          // baixou desde o último envio
+  n += Math.min(Number(p.priceDiscountRate || 0), 60) * 0.3;
+  n += Math.log10(Number(p.sales || 0) + 1) * 3;
+  if (Number(p.ratingStar || 0) >= 4.8) n += 3;
+  return n;
+}
+
 /** Escolhe e escreve. Devolve [{ produto, mensagem }]. */
 async function prepararMensagens(config) {
-  const candidatos = await coletarCandidatos(config);
-  console.log(`🔎 ${candidatos.length} produtos candidatos nas lojas autorizadas.`);
-  if (!candidatos.length) return [];
+  const todos = await coletarCandidatos(config);
+  console.log(`🔎 ${todos.length} produtos candidatos nas lojas autorizadas.`);
+  if (!todos.length) return [];
+  // Manda para o Claude só as melhores pela nota (lista enxuta = melhor escolha e menos limite gasto)
+  const candidatos = todos.sort((a, b) => notaDaOferta(b) - notaDaOferta(a)).slice(0, config.filtros.candidatosParaClaude || 40);
   const max = config.filtros.maximoPorRodada;
 
   const modo = modoRedator(config);
   if (modo !== 'simples') {
     try {
       contextoDaMemoria(candidatos);
+      // Antes de escrever: para cada produto, procura o MESMO produto mais barato nas outras lojas autorizadas
+      for (const p of candidatos.slice(0, 15)) await trocarPeloMaisBarato(p);
       const escolhidos = await escolherEEscrever(candidatos, { maximo: max, modelo: config.modeloClaude, modo });
       escolhidos.forEach((e) => console.log(`   ✔ ${e.produto.productName.slice(0, 60)}: ${e.motivo}`));
       return escolhidos;
     } catch (e) {
-      // Sem o Claude não dá para julgar se a oferta é boa: melhor não mandar nada nesta rodada.
+      // Sem o Claude não dá para julgar se a oferta é boa: não manda ofertas, mas AVISA o motivo
       console.log(`⚠️  O Claude não conseguiu escolher agora (${e.message}). Nenhuma oferta nesta rodada.`);
+      falhaDoClaude = e.message;
       return [];
     }
   }
@@ -194,7 +254,15 @@ async function rodada() {
   const grupoId = await acharGrupo(config.grupoRascunhos, config.gruposProibidos);
   if (!grupoId) return;
 
+  falhaDoClaude = null;
   const itens = await prepararMensagens(config);
+  if (falhaDoClaude && Date.now() - ultimoAvisoFalha > 6 * 3600000) {
+    ultimoAvisoFalha = Date.now();
+    const limite = /limit|usage|rate|quota|429/i.test(falhaDoClaude);
+    await enviar(grupoId, limite
+      ? '⚠️ Rodada sem ofertas: o limite de uso do seu Claude acabou por agora. Quando renovar, as ofertas voltam sozinhas.'
+      : `⚠️ Rodada sem ofertas: o Claude não respondeu (${falhaDoClaude.slice(0, 120)}).`).catch(() => {});
+  }
   if (!itens.length) { console.log('Nenhuma oferta boa nesta rodada.'); return; }
 
   const enviados = lerEnviados();

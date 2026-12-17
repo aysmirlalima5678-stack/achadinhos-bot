@@ -51,8 +51,9 @@
   "relampagoMaximo": 60,
   "filtros": {
     "maximoPorRodada": 10,
-    "candidatosPorLoja": 15,
+    "candidatosPorLoja": 50,
     "precoMaximo": 400,
-    "notaMinima": 4.5
+    "notaMinima": 4.5,
+    "paginasPorLoja": 3
   }
 }

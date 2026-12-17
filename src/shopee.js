@@ -58,11 +58,11 @@ const CAMPOS = `
  * sortType: 1 = relevância, 2 = mais vendidos, 3 = maior preço,
  *           4 = menor preço, 5 = maior comissão
  */
-export async function buscarProdutos({ shopId, palavraChave, ordem = 2, limite = 20 }) {
+export async function buscarProdutos({ shopId, palavraChave, ordem = 2, limite = 20, pagina = 1 }) {
   const args = [];
   if (shopId) args.push(`shopId: ${Number(shopId)}`);
   if (palavraChave) args.push(`keyword: ${JSON.stringify(String(palavraChave))}`);
-  args.push(`sortType: ${Number(ordem)}`, 'page: 1', `limit: ${Number(limite)}`);
+  args.push(`sortType: ${Number(ordem)}`, `page: ${Number(pagina)}`, `limit: ${Number(limite)}`);
   const montar = (a) => `{ productOfferV2(${a.join(', ')}) { nodes { ${CAMPOS} } } }`;
   try {
     const data = await chamarApi(montar(args));

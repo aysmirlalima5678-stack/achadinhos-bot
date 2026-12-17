@@ -12,8 +12,10 @@ const REGRAS = `Você prepara rascunhos de promoções de K-Beauty (skincare cor
 Você recebe produtos candidatos (dados da API de afiliados da Shopee). Escolha só as ofertas que valem a pena e,
 para cada uma, preencha as PARTES da mensagem (o robô monta a mensagem no modelo fixo dela).
 
-## Critério de escolha (seja exigente)
-Ela só quer ofertas REALMENTE boas. Na dúvida, não escolha.
+## Critério de escolha
+Ela quer receber ofertas boas com frequência: os candidatos já vêm ordenados do melhor para o pior
+(pelo preço comparado com o histórico e com o que ela já postou). Escolha as melhores, normalmente de 3 a {{MAX}}.
+Só escolha nenhuma se todas forem realmente ruins.
 - O "desconto" do anúncio não prova nada: muitos anúncios inflam o preço antigo.
 - Se vier "precoQueElaJaPostou", compare: só escolha se o preço atual for igual, menor ou no máximo um pouco maior.
   Se estiver bem mais caro do que ela já postou, NÃO escolha.
@@ -177,7 +179,7 @@ export function montarMensagem(partes, produto) {
 }
 
 export async function escolherEEscrever(candidatos, { maximo, modelo, modo, extra = '' }) {
-  const system = REGRAS.replace('{{MAX}}', String(maximo)) + (extra ? `\n\n${extra}` : '');
+  const system = REGRAS.replaceAll('{{MAX}}', String(maximo)) + (extra ? `\n\n${extra}` : '');
   const entrada = montarEntrada(candidatos);
   const saida = modo === 'api'
     ? await viaApi(system, entrada, modelo)
