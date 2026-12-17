@@ -232,11 +232,17 @@ async function tratarLinks(grupoId, texto, msg) {
     return;
   }
   // "ganhos" (ontem) ou "ganhos hoje": relatório de comissões
-  const pedidoGanhos = texto.match(/^\s*(ganhos?|comiss(?:[aã]o|[oõ]es)|relat[oó]rio)\s*(hoje|ontem)?\s*[.!?]*\s*$/i);
-  if (pedidoGanhos) {
-    const qual = (pedidoGanhos[2] || 'ontem').toLowerCase();
-    try { await enviar(grupoId, await relatorioGanhos(qual), null, msg); }
-    catch (e) { await enviar(grupoId, `⚠️ Não consegui buscar os ganhos agora (${e.message}).`, null, msg); }
+  // Aceita variações: "Ganhos", "ganhos de ontem", "ganhos hoje 🙏", "comissões", "relatório"...
+  const curto = texto.trim().length <= 40 && !REGEX_LINK.test(texto);
+  REGEX_LINK.lastIndex = 0;
+  if (curto && /^\W*(ganhos?|ganhei|comiss(?:[aã]o|[oõ]es)|relat[oó]rio|convers(?:[aã]o|[oõ]es))\b/i.test(texto.normalize('NFC'))) {
+    const qual = /hoje/i.test(texto) ? 'hoje' : 'ontem';
+    console.log(`\n💰 Pedido de ganhos (${qual}) recebido. Buscando as conversões na Shopee...`);
+    try { await enviar(grupoId, await relatorioGanhos(qual), null, msg); console.log('   ✅ Relatório de ganhos enviado.'); }
+    catch (e) {
+      console.log(`   ⚠️  Ganhos: ${e.message}`);
+      await enviar(grupoId, `⚠️ Não consegui buscar os ganhos agora (${e.message}). Tente de novo daqui a 1 minuto.`, null, msg).catch(() => {});
+    }
     return;
   }
   const minhaGeracao = geracao;
