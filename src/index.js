@@ -505,6 +505,14 @@ if (args.includes('--importar')) {
   process.exit(0);
 }
 
+// Mostra a versão do robô (para conferir se o tablet atualizou)
+try {
+  const { execSync } = await import('node:child_process');
+  const v = execSync('git log -1 --format="%h %cd" --date=format:"%d/%m %H:%M"', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+  const wa = JSON.parse(fs.readFileSync('node_modules/@whiskeysockets/baileys/package.json', 'utf8')).version;
+  console.log(`🔖 Versão do robô: ${v} | WhatsApp: ${wa}`);
+} catch {}
+
 // Guarda as mensagens dos grupos (inclusive o histórico que chega ao conectar)
 aoGuardarMensagem(guardar);
 
