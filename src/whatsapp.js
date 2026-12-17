@@ -13,6 +13,7 @@ let sock = null;
 let pronto = false;
 let jaPediuCodigo = false; // pede o código só uma vez por execução
 let aoReceber = null; // função chamada quando chega mensagem de texto
+let grupoObservado = null; // grupo de rascunhos: mostra no Termux o que chega nele
 let aoGuardar = null; // função que guarda mensagens de grupo na memória (histórico e novas)
 let qrMostrado = false;
 let quedasSemQR = 0;
@@ -65,6 +66,12 @@ export function conectar() {
       for (const msg of messages) {
         if (msg.key.fromMe) continue; // ignora o que o próprio robô mandou
         const texto = msg.message?.conversation || msg.message?.extendedTextMessage?.text || '';
+        if (grupoObservado && msg.key.remoteJid === grupoObservado) {
+          if (texto) console.log(`\n📩 Mensagem no grupo: "${texto.slice(0, 40)}${texto.length > 40 ? '...' : ''}"`);
+          else if (msg.messageStubType === 2 || !msg.message) {
+            console.log('\n📩 Chegou uma mensagem no grupo, mas o robô não conseguiu ler (criptografia). Mande de novo em alguns segundos.');
+          }
+        }
         if (texto) Promise.resolve(aoReceber(msg.key.remoteJid, texto, msg)).catch((e) => console.log('Erro:', e.message));
       }
     });
@@ -179,7 +186,7 @@ export async function acharGrupo(nome, gruposProibidos = []) {
 }
 
 /** Registra quem trata as mensagens recebidas: fn(chatId, texto, msgOriginal). */
-export function aoReceberMensagem(fn) { aoReceber = fn; }
+export function aoReceberMensagem(fn, grupoId = null) { aoReceber = fn; grupoObservado = grupoId; }
 
 export async function enviar(grupoId, texto, imagemUrl, responderA) {
   if (!pronto) throw new Error('WhatsApp não está conectado');

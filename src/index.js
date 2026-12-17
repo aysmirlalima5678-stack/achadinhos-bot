@@ -543,7 +543,7 @@ if (args.includes('--agora')) {
   // Fica "ouvindo" o grupo de rascunhos: link colado lá vira rascunho pronto
   const grupoId = await acharGrupo(config.grupoRascunhos, config.gruposProibidos);
   if (grupoId) {
-    aoReceberMensagem((chatId, texto, msg) => (chatId === grupoId ? tratarLinks(grupoId, texto, msg) : null));
+    aoReceberMensagem((chatId, texto, msg) => (chatId === grupoId ? tratarLinks(grupoId, texto, msg) : null), grupoId);
     console.log('👂 Ouvindo o grupo: cole um link da Shopee lá e eu devolvo o rascunho.');
   }
   console.log(`🤖 Robô ligado! Rascunhos às ${config.horarios.join(', ')} (horário de Brasília) no grupo "${config.grupoRascunhos}".`);
