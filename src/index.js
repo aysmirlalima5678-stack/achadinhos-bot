@@ -7,6 +7,7 @@ import { buscarProdutos, resolverLoja, expandirLink, extrairIds, buscarProdutoPo
 import { conectar, acharGrupo, enviar, aoReceberMensagem, aoGuardarMensagem, idsDosGrupos, mensagemCitada } from './whatsapp.js';
 import { guardar, buscarParecida, totalDoGrupo, lerExportacao, salvarAgora, CHAT_IMPORTADO, buscarPorLink, nomeDoProdutoNoPost, precoPostado } from './memoria.js';
 import { precoNaPagina, prepararChrome, motivoChrome } from './navegador.js';
+import { referenciaDe, aceitarCom, decidirPreco, trocarPrecosNoTexto, numeroBR } from './precos.js';
 import { modoRedator, escolherEEscrever, escreverEscolhidos, temDoisPrecos, testarClaude, configurarPix, completarPix } from './redator.js';
 import { relatorioGanhos } from './ganhos.js';
 import { interpretar } from './assistente.js';
@@ -113,58 +114,34 @@ function aplicarPreco(p) {
 async function enviarRascunho(grupoId, produto, mensagem, responderA, { pularIncerto = false } = {}) {
   if (!produto.precoDaPagina && lerConfig().navegador !== false) {
     const tamanho = (String(produto.productName).match(/\d+(?:[.,]\d+)?\s?(?:ml|g)\b/i) || [''])[0];
-    // Referência: o preço do cartão (da Shopee, ou o que ela já postou). O Pix tem que ficar perto dele:
-    // muito mais barato = mini; mais caro = kit.
-    const ref = !produto.faixaPreco && produto.precoFinal > 0 ? { valor: produto.precoFinal, min: 0.65, max: 1.05 }
-      : produto.precoPostado > 0 ? { valor: produto.precoPostado, min: 0.6, max: 1.3 } : null;
-    const aceitar = ref ? (v) => v >= ref.valor * ref.min && v <= ref.valor * ref.max : null;
-    const pg = await precoNaPagina(produto.productLink || produto.offerLink, { tamanho, aceitar }).catch(() => null);
-    let pix = 0, cartao = 0;
-    if (pg && ref) {
-      // Escolhe, entre tudo que apareceu na página, o Pix mais perto do esperado
-      const cands = [];
-      for (const v of pg.vistos || []) {
-        if (v.pix) cands.push({ pix: v.pix, cartao: v.cartao });
-        if (v.faixaPix) cands.push({ pix: v.faixaPix.min, cartao: v.faixaCartao?.min || 0 }, { pix: v.faixaPix.max, cartao: v.faixaCartao?.max || 0 });
-      }
-      const alvo = ref.valor * 0.9;
-      const bom = cands.filter((c) => aceitar(c.pix)).sort((a, b) => Math.abs(a.pix - alvo) - Math.abs(b.pix - alvo))[0];
-      if (bom) {
-        pix = bom.pix;
-        const cartaoOk = bom.cartao >= bom.pix && bom.cartao <= ref.valor * 1.15;
-        cartao = cartaoOk ? bom.cartao : (!produto.faixaPreco ? produto.precoFinal : Math.max(bom.pix, bom.cartao));
-        if (produto.faixaPreco) produto.faixaPreco = { ...produto.faixaPreco, escolhido: true };
-      } else if (cands.length) {
-        console.log(`   🚫 Pix da página (${cands.map((c) => c.pix).join(', ')}) longe do esperado (~${reais(ref.valor)}): parece mini/kit, não usei.`);
-      }
-    } else if (pg && !pg.faixa && (pg.pix || pg.cartao)) { pix = pg.pix; cartao = pg.cartao; }
-    else if (pg?.faixaPix) {
-      // Várias opções, sem referência: usa o menor preço da faixa e avisa
-      pix = pg.faixaPix.min;
-      cartao = pg.faixaCartao?.min || Number(produto.priceMin || produto.precoFinal);
-      produto.faixaPreco = { min: pg.faixaPix.min, max: pg.faixaPix.max, pix: true };
-    }
-    if (pix || cartao) {
-      const novo = trocarPrecosNoTexto(mensagem, pix, cartao);
+    const ref = referenciaDe(produto);
+    const pg = await precoNaPagina(produto.productLink || produto.offerLink, { tamanho, aceitar: aceitarCom(ref) }).catch(() => null);
+    const d = decidirPreco(produto, pg);
+    if (!pg) console.log(`   👀 Não abri a página no Chrome: ${motivoChrome() || 'sem resposta'}`);
+    if (d.pix || d.cartao) {
+      const novo = trocarPrecosNoTexto(mensagem, d.pix, d.cartao);
       if (novo) {
         mensagem = novo.texto;
         produto.precoDaPagina = true;
         produto.precoFinal = novo.vCartao;
-        console.log(`   👀 Preço da página: ${novo.novas.join(' | ')}`);
+        if (d.faixaPix) produto.faixaPreco = { min: d.faixaPix.min, max: d.faixaPix.max, pix: true, menorDaFaixa: true };
+        console.log(`   👀 Preço da página: ${novo.novas.join(' | ')} (${d.motivo})`);
       }
-    } else if (!pg) console.log(`   👀 Não abri a página no Chrome: ${motivoChrome() || 'sem resposta'}`);
-    else console.log('   👀 Página aberta, mas não achei o preço do Pix.');
+    } else if (pg) console.log(`   🚫 Preço da página não usado: ${d.motivo}`);
   }
   const f = produto.faixaPreco;
-  if (f && pularIncerto && !produto.precoDaPagina) {
-    console.log(`   ⏭️  Pulei (várias opções de ${reais(f.min)} a ${reais(f.max)}, sem preço claro): ${String(produto.productName).slice(0, 50)}`);
+  if (f && pularIncerto && (!produto.precoDaPagina || f.menorDaFaixa)) {
+    console.log(`   ⏭️  Pulei (várias opções de ${reais(f.min)} a ${reais(f.max)}, sem preço confirmado na página): ${String(produto.productName).slice(0, 50)}`);
     return null;
   }
   const enviada = await enviar(grupoId, mensagem, produto.imageUrl, responderA);
   if (f) {
     const nome = String(produto.productName || '').slice(0, 60);
+    const como = f.menorDaFaixa ? `Usei o menor preço da faixa (${reais(produto.precoFinal)} no cartão)`
+      : produto.precoDaPagina ? `Usei o preço conferido na página (${reais(produto.precoFinal)} no cartão)`
+        : `Não consegui conferir na página: usei o menor preço da Shopee (${reais(produto.precoFinal)})`;
     await enviar(grupoId, `⚠️ Confira a opção: o anúncio "${nome}" tem opções de ${reais(f.min)} a ${reais(f.max)}${f.pix ? ' no Pix' : ''} (tamanhos, mini ou kits). `
-      + `Usei ${f.pix || !produto.precoDaPagina ? 'o menor preço' : 'o preço que aparece na página'}: ${reais(produto.precoFinal)} no cartão. Abra o link e veja se é a opção certa.`, null, enviada || undefined).catch(() => {});
+      + `${como}. Abra o link e veja se é a opção certa.`, null, enviada || undefined).catch(() => {});
   }
   return enviada || true;
 }
@@ -407,7 +384,7 @@ async function rodadaInterna(config, grupoId, opcoes) {
 
   const enviados = lerEnviados();
   for (const { produto, mensagem } of itens) {
-    if (!(await enviarRascunho(grupoId, produto, mensagem))) continue;
+    if (!(await enviarRascunho(grupoId, produto, mensagem, undefined, { pularIncerto: true }))) continue;
     enviados[produto.itemId] = { ts: Date.now(), preco: produto.precoFinal };
     enviados[chaveNome(produto.productName)] = { ts: Date.now(), preco: produto.precoFinal };
     salvarEnviados(enviados);
@@ -435,23 +412,49 @@ const cancelado = (g) => g !== geracao;
 /** Pedaço do texto da página em volta de uma palavra (para diagnóstico). */
 const trechoPerto = (texto, re) => { const i = String(texto).search(re); return i < 0 ? '' : String(texto).slice(Math.max(0, i - 150), i + 250); };
 
-const numeroBR = (t) => Number(String(t).replace(/\./g, '').replace(',', '.'));
 
-/** Troca as linhas de preço (💰 e 💳) do rascunho. cartao = 0 mantém o do rascunho. */
-function trocarPrecosNoTexto(texto, vPix, vCartaoNovo) {
-  const linhas = String(texto).split('\n');
-  const i = linhas.findIndex((l) => /💰/.test(l));
-  if (i < 0) return null;
-  const valorDe = (l) => { const m = (l || '').match(/R\$\s*([\d.]+(?:,\d{1,2})?)/); return m ? numeroBR(m[1]) : 0; };
-  const linhaCartao = linhas.findIndex((l) => /💳/.test(l));
-  const cartaoAntes = linhaCartao >= 0 ? valorDe(linhas[linhaCartao]) : valorDe(linhas[i]);
-  const vCartao = vCartaoNovo > 0 ? vCartaoNovo : cartaoAntes;
-  const r = (v) => (Number.isInteger(v) ? `R$ ${v}` : `R$ ${v.toFixed(2).replace('.', ',')}`);
-  const novas = vPix > 0 && vPix < vCartao
-    ? [`💰 *Por: ${r(vPix)} no Pix* 🔥`, `💳 *${r(vCartao)} no cartão*`]
-    : [`💰 *Por: ${r(vPix || vCartao)}* 🔥`];
-  linhas.splice(i, linhaCartao === i + 1 ? 2 : 1, ...novas);
-  return { texto: linhas.join('\n'), novas, vPix, vCartao };
+
+/** Passo a passo do preço de um produto, igual à rodada (sem Claude). Devolve o texto do relatório. */
+async function diagnosticarPreco(link) {
+  const L = ['🔎 *Diagnóstico de preço*', ''];
+  const rs = (v) => (v > 0 ? reais(v) : '—');
+  // 1) Qual é o produto
+  let completo = link;
+  try { completo = await expandirLink(link); } catch {}
+  let ids = extrairIds(completo);
+  let pgAntes = null;
+  if (!ids) {
+    pgAntes = await precoNaPagina(link).catch(() => null);
+    if (pgAntes?.urlFinal) ids = extrairIds(pgAntes.urlFinal);
+  }
+  if (!ids) return [...L, '❌ Não consegui descobrir qual é o produto desse link (nem abrindo no Chrome).', pgAntes ? '' : `Chrome: ${motivoChrome() || 'não abriu'}`].join('\n');
+  // 2) Dados da Shopee (API)
+  let p = null;
+  try { p = await buscarProdutoPorId(ids); } catch (e) { L.push(`❌ API da Shopee: ${e.message}`); }
+  if (!p) return [...L, '❌ Produto não encontrado no programa de afiliados.'].join('\n');
+  aplicarPreco(p);
+  p.precoPostado = precoPostado(p.productName, idsOficiais, 120) || 0;
+  L.push(`📦 ${p.productName}`);
+  L.push(`1️⃣ API: menor ${rs(Number(p.priceMin))} | maior ${rs(Number(p.priceMax))}${p.faixaPreco ? ' → *várias opções*' : ' → preço único'}`);
+  L.push(`2️⃣ Mini/amostra pelo nome: ${ehMini(p.productName) ? 'SIM (ficaria fora das rodadas)' : 'não'}`);
+  L.push(`3️⃣ Preço que você já postou (4 meses): ${rs(p.precoPostado)}`);
+  const ref = referenciaDe(p);
+  L.push(`4️⃣ Referência para conferir o Pix: ${ref ? `${rs(ref.valor)} (${ref.origem}); Pix aceito entre ${rs(ref.valor * ref.min)} e ${rs(ref.valor * ref.max)}` : 'nenhuma (várias opções e nunca postado)'}`);
+  // 3) Página no Chrome
+  const tamanho = (String(p.productName).match(/\d+(?:[.,]\d+)?\s?(?:ml|g)\b/i) || [''])[0];
+  const pg = await precoNaPagina(p.productLink || p.offerLink, { tamanho, aceitar: aceitarCom(ref) }).catch(() => null);
+  if (!pg) L.push(`5️⃣ Chrome: ❌ ${motivoChrome() || 'não abriu'}`);
+  else {
+    const vistos = (pg.vistos || []).map((v) => v.pix ? `Pix ${rs(v.pix)}${v.cartao ? ` / cartão ${rs(v.cartao)}` : ''}`
+      : v.faixaPix ? `faixa Pix ${rs(v.faixaPix.min)} a ${rs(v.faixaPix.max)}` : '').filter(Boolean);
+    L.push(`5️⃣ Chrome viu: ${[...new Set(vistos)].join(' | ') || (pg.cartao ? `só cartão ${rs(pg.cartao)}` : 'nenhum preço')}`);
+  }
+  // 4) Decisão
+  const d = decidirPreco(p, pg);
+  L.push('', d.pix || d.cartao ? `✅ *Usaria: Pix ${rs(d.pix)} | cartão ${rs(d.cartao || p.precoFinal)}*` : `⚠️ *Não usaria preço da página* → rascunho com ${rs(p.precoFinal)}`);
+  L.push(`Motivo: ${d.motivo}`);
+  if (p.faixaPreco && (!(d.pix || d.cartao) || d.faixaPix)) L.push('Na rodada automática esse produto seria *pulado* (várias opções sem preço confirmado).');
+  return L.join('\n');
 }
 
 /** Ela responde um rascunho com "pix 89,14" (e opcional "cartão 100,90"): o robô refaz com o preço certo. */
@@ -486,6 +489,17 @@ async function tratarLinks(grupoId, texto, msg) {
     const r = await testarClaude(lerConfig().modeloClaude);
     console.log(`   ${r}`);
     await enviar(grupoId, r, null, msg).catch(() => {});
+    return;
+  }
+  // "diagnostico <link>": mostra passo a passo de onde sai o preço de um produto (sem Claude)
+  if (/^\W*diagn[oó]stico\b/i.test(texto.trim())) {
+    const link = (texto.match(REGEX_LINK) || [])[0];
+    REGEX_LINK.lastIndex = 0;
+    if (!link) { await enviar(grupoId, 'Mande junto o link do produto, assim: *diagnostico* https://shopee.com.br/...', null, msg).catch(() => {}); return; }
+    console.log(`\n🔎 Diagnóstico de ${link}...`);
+    let rel;
+    try { rel = await diagnosticarPreco(link); } catch (e) { rel = `❌ Diagnóstico parou: ${e.message}`; }
+    await enviar(grupoId, rel, null, msg).catch(() => {});
     return;
   }
   // "teste navegador [link]": abre um produto no Chrome do tablet e mostra o preço que leu

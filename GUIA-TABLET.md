@@ -227,3 +227,8 @@ Antes de mandar cada rascunho, o robô abre o produto no Chrome do tablet, lê o
 
 **Se o tablet reiniciar:** ligue a Depuração sem fio e repita só o passo 5 (não precisa parear de novo).
 Para desligar essa função, coloque `"navegador": false,` no `config.json`.
+
+## Diagnóstico de preço
+Se um rascunho vier com preço estranho, escreva no grupo `diagnostico` + o link do produto. O robô responde passo a passo: o preço que a Shopee informa (menor e maior), se o anúncio tem várias opções, se parece mini, o preço que você já postou, o que o Chrome viu na página e qual preço ele usaria, com o motivo.
+
+Regra do Pix: o preço do Pix só é aceito se ficar perto do preço do cartão (no máximo 35% mais barato e nunca mais caro). Fora disso, é mini ou kit, e ele não usa aquele valor. Nas rodadas automáticas, um anúncio com várias opções só vai para o grupo se o Chrome confirmar o preço.

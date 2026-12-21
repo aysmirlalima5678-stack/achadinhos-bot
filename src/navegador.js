@@ -86,16 +86,21 @@ const numero = (t) => Number(String(t).replace(/\./g, '').replace(',', '.'));
 export function lerPrecosDoTexto(texto) {
   const t = String(texto || '').replace(/\u00a0/g, ' ');
   const V = 'R\\$\\s*(\\d{1,3}(?:\\.\\d{3})*(?:,\\d{2})?)';
-  const faixa = new RegExp(`${V}\\s*[-–]\\s*${V}`).test(t.slice(0, 3000));
-  const pix = t.match(new RegExp(`${V}\\s*no\\s+Pix`, 'i'));
-  const pixFaixa = new RegExp(`[-–]\\s*${V}\\s*no\\s+Pix`, 'i').test(t);
-  const cartao = t.match(new RegExp(`ou\\s+${V}\\s+sem\\s+cupom`, 'i'));
-  const fp = t.match(new RegExp(`${V}\\s*[-–]\\s*${V}\\s*no\\s+Pix`, 'i'));
-  const fc = t.match(new RegExp(`ou\\s+${V}\\s*[-–]\\s*${V}\\s+sem\\s+cupom`, 'i'));
+  const FX = `${V}\\s*[-–]\\s*${V}`;
+  // Preço com desconto: "R$89,14 no Pix com cupom" ou "R$78,02 com cupom" (às vezes só pelo cupom, sem dizer Pix)
+  const DESC = '(?:no\\s+Pix|com\\s+cupom)';
+  const fp = t.match(new RegExp(`${FX}\\s*${DESC}`, 'i'));
+  const pix = fp ? null : t.match(new RegExp(`${V}\\s*${DESC}`, 'i'));
+  // Preço normal (cartão): "ou R$100,90 sem cupom ..." ou só "ou R$83,90"
+  const fc = t.match(new RegExp(`ou\\s+${FX}`, 'i'));
+  const cartao = fc ? null : t.match(new RegExp(`ou\\s+${V}(?![\\d,])`, 'i'));
+  // Sem Pix/cupom: preço em destaque seguido do preço riscado e do desconto ("R$47,90 R$92,00 -48%")
+  const destaque = !pix && !fp && !cartao && !fc ? t.match(new RegExp(`${V}\\s*${V}\\s*-\\s*\\d{1,2}\\s*%`)) : null;
+  const faixa = !!fp || !!fc || new RegExp(FX).test(t.slice(0, 3000));
   return {
-    pix: pix && !pixFaixa ? numero(pix[1]) : 0,
-    cartao: cartao ? numero(cartao[1]) : 0,
-    faixa: faixa || !!fp,
+    pix: pix ? numero(pix[1]) : 0,
+    cartao: cartao ? numero(cartao[1]) : destaque ? numero(destaque[1]) : 0,
+    faixa,
     faixaPix: fp ? { min: numero(fp[1]), max: numero(fp[2]) } : null,
     faixaCartao: fc ? { min: numero(fc[1]), max: numero(fc[2]) } : null,
   };
@@ -178,7 +183,7 @@ async function fecharAba(id) {
 // Lê o texto visível; se não tiver preço, lê também o texto escondido atrás de fotos/janelas
 const LER_TEXTO = `function () {
   let t = document.body.innerText || '';
-  if (!/no\\s+Pix|sem\\s+cupom/i.test(t)) {
+  if (!/no\\s+Pix|com\\s+cupom|sem\\s+cupom/i.test(t)) {
     const partes = [];
     const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: (n) => /^(SCRIPT|STYLE|NOSCRIPT)$/.test(n.parentNode && n.parentNode.nodeName) ? 2 : 1 });
     while (w.nextNode() && partes.length < 4000) { const v = w.currentNode.nodeValue.trim(); if (v) partes.push(v); }
@@ -263,7 +268,8 @@ export async function precoNaPagina(url, { espera = 35000, tamanho = '', aceitar
         await conversa.chamar('Runtime.evaluate', { expression: `(${FECHAR_E_ROLAR})(${volta})` }).catch(() => {});
       }
     }
-    return { ...precos, texto, vistos };
+    const h = await conversa.chamar('Runtime.evaluate', { expression: 'location.href', returnByValue: true }).catch(() => null);
+    return { ...precos, texto, vistos, urlFinal: h?.result?.result?.value || '' };
   } catch (e) {
     ultimoErro = e.message;
     return null;

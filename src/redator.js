@@ -223,7 +223,7 @@ export async function escolherEEscrever(candidatos, { maximo, modelo, modo, extr
 }
 
 /** Quanto o nome escrito pelo Claude parece com o nome do anúncio (0 a 1). */
-function parecenca(nomeEscrito, nomeAnuncio) {
+export function parecenca(nomeEscrito, nomeAnuncio) {
   const pal = (t) => new Set(String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length > 2 && !/^\d+(ml|g)?$/.test(w)));
   const a = pal(nomeEscrito), b = pal(nomeAnuncio);

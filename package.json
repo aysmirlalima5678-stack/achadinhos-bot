@@ -10,7 +10,8 @@
     "testar-shopee": "node src/index.js --testar-shopee",
     "religar": "node src/index.js --religar",
     "importar": "node src/index.js --importar historico.txt",
-    "login": "node src/login.js"
+    "login": "node src/login.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.9.0",
