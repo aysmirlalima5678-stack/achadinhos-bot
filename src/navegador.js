@@ -97,28 +97,79 @@ export function lerPrecosDoTexto(texto) {
   };
 }
 
+async function listaDeAbas() {
+  const r = await fetch(`${BASE}/json/list`, { signal: AbortSignal.timeout(5000) });
+  return (await r.json()).filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+}
+
+/** Consegue uma aba já indo para o link. Tenta 3 jeitos (o Chrome do Android não aceita todos). */
+async function abrirAba(url) {
+  const erros = [];
+  // 1) Pedido direto de aba nova
+  try {
+    const r = await fetch(`${BASE}/json/new?${encodeURI(url)}`, { method: 'PUT', signal: AbortSignal.timeout(8000) });
+    const texto = await r.text();
+    try {
+      const aba = JSON.parse(texto);
+      if (aba.webSocketDebuggerUrl) return { ws: aba.webSocketDebuggerUrl, id: aba.id, criada: true, navegar: false };
+    } catch { erros.push(`1: ${texto.slice(0, 80)}`); }
+  } catch (e) { erros.push(`1: ${e.message}`); }
+  // 2) Pelo controle geral do navegador
+  try {
+    const v = await (await fetch(`${BASE}/json/version`, { signal: AbortSignal.timeout(5000) })).json();
+    if (v.webSocketDebuggerUrl) {
+      const c = conversar(v.webSocketDebuggerUrl);
+      try {
+        await c.aberto;
+        const r = await c.chamar('Target.createTarget', { url });
+        const id = r?.result?.targetId;
+        if (!id) throw new Error(r?.error?.message || 'sem resposta');
+        for (let i = 0; i < 10; i++) {
+          const aba = (await listaDeAbas()).find((t) => t.id === id);
+          if (aba) return { ws: aba.webSocketDebuggerUrl, id, criada: true, navegar: false };
+          await esperar(500);
+        }
+        throw new Error('aba criada não apareceu');
+      } finally { c.fechar(); }
+    } else erros.push('2: sem controle geral');
+  } catch (e) { erros.push(`2: ${e.message}`); }
+  // 3) Usa uma aba que já está aberta e manda ela ir para o link
+  try {
+    const abas = await listaDeAbas();
+    if (abas.length) return { ws: abas[0].webSocketDebuggerUrl, id: abas[0].id, criada: false, navegar: true };
+    erros.push('3: nenhuma aba aberta no Chrome');
+  } catch (e) { erros.push(`3: ${e.message}`); }
+  throw new Error(erros.join(' | '));
+}
+
+async function fecharAba(id) {
+  for (const method of ['GET', 'PUT']) {
+    try {
+      const r = await fetch(`${BASE}/json/close/${id}`, { method, signal: AbortSignal.timeout(5000) });
+      if (!/unsafe/i.test(await r.text())) return;
+    } catch { return; }
+  }
+}
+
 /** Abre a página no Chrome do tablet e devolve { pix, cartao, faixa, texto } (ou null se não deu). */
 export async function precoNaPagina(url, { espera = 25000 } = {}) {
   if (!url || !(await prepararChrome())) return null;
   let aba;
-  try {
-    let texto = '';
-    for (const method of ['PUT', 'GET']) {
-      const r = await fetch(`${BASE}/json/new?${encodeURI(url)}`, { method, signal: AbortSignal.timeout(8000) });
-      texto = await r.text();
-      try { aba = JSON.parse(texto); break; } catch { aba = { erro: texto }; }
-    }
-    if (!aba?.webSocketDebuggerUrl) throw new Error(`resposta sem aba: ${JSON.stringify(aba).slice(0, 150)}`);
-  } catch (e) { ultimoErro = `não consegui abrir a aba (${e.message})`; return null; }
-  const conversa = conversar(aba.webSocketDebuggerUrl);
+  try { aba = await abrirAba(url); }
+  catch (e) { ultimoErro = `não consegui abrir a aba (${e.message})`; return null; }
+  const conversa = conversar(aba.ws);
   try {
     await conversa.aberto;
+    // Marca a página atual: o texto só vale depois que a página nova carregar (sem a marca)
+    await conversa.chamar('Runtime.evaluate', { expression: 'window.__robo = 1' });
+    if (aba.navegar) await conversa.chamar('Page.navigate', { url });
     const fim = Date.now() + espera;
     let texto = '';
     let precos = { pix: 0, cartao: 0, faixa: false };
     while (Date.now() < fim) {
       await esperar(2000);
-      const r = await conversa.chamar('Runtime.evaluate', { expression: 'document.body ? document.body.innerText.slice(0, 6000) : ""', returnByValue: true });
+      const r = await conversa.chamar('Runtime.evaluate', {
+        expression: `(${aba.navegar} && window.__robo) || !document.body ? "" : document.body.innerText.slice(0, 6000)`, returnByValue: true });
       texto = r?.result?.result?.value || '';
       precos = lerPrecosDoTexto(texto);
       if (precos.pix || precos.cartao) break;
@@ -130,6 +181,6 @@ export async function precoNaPagina(url, { espera = 25000 } = {}) {
     return null;
   } finally {
     conversa.fechar();
-    fetch(`${BASE}/json/close/${aba.id}`).catch(() => {});
+    if (aba.criada) await fecharAba(aba.id);
   }
 }
