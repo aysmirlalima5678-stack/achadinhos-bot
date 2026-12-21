@@ -4,6 +4,7 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
   Browsers,
+  downloadMediaMessage,
 } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
 import fs from 'node:fs';
@@ -192,10 +193,26 @@ export async function enviar(grupoId, texto, imagemUrl, responderA) {
   if (!pronto) throw new Error('WhatsApp não está conectado');
   if (imagemUrl) {
     try {
-      return await sock.sendMessage(grupoId, { image: { url: imagemUrl }, caption: texto }, responderA ? { quoted: responderA } : {});
+      return await sock.sendMessage(grupoId, { image: Buffer.isBuffer(imagemUrl) ? imagemUrl : { url: imagemUrl }, caption: texto }, responderA ? { quoted: responderA } : {});
     } catch {
       // se a imagem falhar, manda só o texto
     }
   }
   return await sock.sendMessage(grupoId, { text: texto }, responderA ? { quoted: responderA } : {});
+}
+
+/** Mensagem que ela respondeu (citou): devolve o texto e a foto, se houver. */
+export async function mensagemCitada(msg) {
+  const ctx = msg?.message?.extendedTextMessage?.contextInfo;
+  const q = ctx?.quotedMessage;
+  if (!q) return null;
+  const texto = q.conversation || q.extendedTextMessage?.text || q.imageMessage?.caption || '';
+  let imagem = null;
+  if (q.imageMessage) {
+    try {
+      imagem = await downloadMediaMessage({ key: { remoteJid: msg.key.remoteJid, id: ctx.stanzaId, participant: ctx.participant }, message: { imageMessage: q.imageMessage } },
+        'buffer', {}, { reuploadRequest: sock.updateMediaMessage });
+    } catch { imagem = null; }
+  }
+  return { texto, imagem };
 }

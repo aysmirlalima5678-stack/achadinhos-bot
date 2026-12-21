@@ -4,8 +4,8 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import cron from 'node-cron';
 import { buscarProdutos, resolverLoja, expandirLink, extrairIds, buscarProdutoPorId, gerarLinkAfiliado, extrairLojaRelampago, buscarRelampagoDaLoja, ehMini, precoDoAnuncio } from './shopee.js';
-import { conectar, acharGrupo, enviar, aoReceberMensagem, aoGuardarMensagem, idsDosGrupos } from './whatsapp.js';
-import { guardar, buscarParecida, totalDoGrupo, lerExportacao, salvarAgora, CHAT_IMPORTADO, buscarPorLink, nomeDoProdutoNoPost, precoPostado, descontoPixDoHistorico } from './memoria.js';
+import { conectar, acharGrupo, enviar, aoReceberMensagem, aoGuardarMensagem, idsDosGrupos, mensagemCitada } from './whatsapp.js';
+import { guardar, buscarParecida, totalDoGrupo, lerExportacao, salvarAgora, CHAT_IMPORTADO, buscarPorLink, nomeDoProdutoNoPost, precoPostado } from './memoria.js';
 import { modoRedator, escolherEEscrever, escreverEscolhidos, temDoisPrecos, testarClaude, configurarPix, completarPix } from './redator.js';
 import { relatorioGanhos } from './ganhos.js';
 import { interpretar } from './assistente.js';
@@ -87,12 +87,13 @@ let falhaDoClaude = null;
 let ultimoAvisoFalha = 0;
 
 /** Define o preço do anúncio (sem cair no preço do mini) e guarda a faixa de opções. */
-/** Desconto do Pix: o do config.json, senão o típico dos posts dela, senão 7%. */
+/** Desconto do Pix: só o do config.json (sem chute). */
 function prepararPix(config) {
-  const doHistorico = idsOficiais?.length ? descontoPixDoHistorico(idsOficiais) : null;
-  const pct = Number(config.descontoPix) > 0 ? Number(config.descontoPix) : (doHistorico ?? 7);
+  // O desconto do Pix muda de produto para produto (é um cupom da loja), então não dá para adivinhar:
+  // só calcula se ela fixar um valor no config.json.
+  const pct = Number(config.descontoPix) > 0 ? Number(config.descontoPix) : 0;
   configurarPix(pct);
-  return { pct, origem: Number(config.descontoPix) > 0 ? 'config.json' : doHistorico ? 'seus posts' : 'padrão' };
+  return { pct, origem: pct ? 'config.json' : 'desligado' };
 }
 
 function aplicarPreco(p) {
@@ -378,8 +379,36 @@ async function carregarLojasAutorizadas(config) {
 let geracao = 0; // muda quando ela manda "parar": os envios em andamento são cancelados
 const cancelado = (g) => g !== geracao;
 
+const numeroBR = (t) => Number(String(t).replace(/\./g, '').replace(',', '.'));
+
+/** Ela responde um rascunho com "pix 89,14" (e opcional "cartão 100,90"): o robô refaz com o preço certo. */
+async function corrigirPrecoDoRascunho(grupoId, texto, msg) {
+  const pix = texto.match(/pix\D{0,6}(\d{1,4}(?:\.\d{3})*(?:,\d{1,2})?)/i);
+  const cartao = texto.match(/cart[aã]o\D{0,6}(\d{1,4}(?:\.\d{3})*(?:,\d{1,2})?)/i);
+  if (!pix && !cartao) return false;
+  if (texto.trim().length > 60) return false;
+  const citada = await mensagemCitada(msg);
+  if (!citada?.texto || !/💰/.test(citada.texto)) return false;
+  const linhas = citada.texto.split('\n');
+  const i = linhas.findIndex((l) => /💰/.test(l));
+  const valorDe = (l) => { const m = (l || '').match(/R\$\s*([\d.]+(?:,\d{1,2})?)/); return m ? numeroBR(m[1]) : 0; };
+  const linhaCartao = linhas.findIndex((l) => /💳/.test(l));
+  const cartaoAntes = linhaCartao >= 0 ? valorDe(linhas[linhaCartao]) : valorDe(linhas[i]);
+  const vPix = pix ? numeroBR(pix[1]) : 0;
+  const vCartao = cartao ? numeroBR(cartao[1]) : cartaoAntes;
+  const r = (v) => (Number.isInteger(v) ? `R$ ${v}` : `R$ ${v.toFixed(2).replace('.', ',')}`);
+  const novas = vPix > 0 && vPix < vCartao
+    ? [`💰 *Por: ${r(vPix)} no Pix* 🔥`, `💳 *${r(vCartao)} no cartão*`]
+    : [`💰 *Por: ${r(vPix || vCartao)}* 🔥`];
+  linhas.splice(i, linhaCartao === i + 1 ? 2 : 1, ...novas);
+  console.log(`\n✏️  Preço corrigido no rascunho: ${novas.join(' | ')}`);
+  await enviar(grupoId, linhas.join('\n'), citada.imagem || null, msg);
+  return true;
+}
+
 async function tratarLinks(grupoId, texto, msg) {
   prepararPix(lerConfig());
+  if (await corrigirPrecoDoRascunho(grupoId, texto, msg).catch((e) => { console.log(`   ⚠️  Correção de preço: ${e.message}`); return false; })) return;
   if (/^\s*(parar|pare|stop)\s*[.!]*\s*$/i.test(texto)) {
     geracao++;
     console.log('⏹️  Envios interrompidos a pedido.');
@@ -858,6 +887,7 @@ if (args.includes('--agora')) {
     console.log('👂 Ouvindo o grupo: cole um link da Shopee ou escreva o que precisa (ex.: "ofertas", "ganhos").');
   }
   const pix = prepararPix(config);
-  console.log(`💠 Preço no Pix: ${pix.pct}% mais barato que o cartão (${pix.origem}).`);
+  console.log(pix.pct ? `💠 Preço no Pix: ${pix.pct}% mais barato que o cartão (config.json).`
+    : '💠 Preço no Pix: responda o rascunho com "pix 89,14" para colocar o valor do Pix.');
   console.log(`🤖 Robô ligado! Rascunhos às ${config.horarios.join(', ')} (horário de Brasília) no grupo "${config.grupoRascunhos}".`);
 }

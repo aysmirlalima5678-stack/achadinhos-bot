@@ -208,6 +208,8 @@ O login normal do Claude Code expira. Para o robô, use um token de longa duraç
 6. `exit` e ligue o robô com `./robo.sh`. No grupo, escreva **teste claude**.
 
 ## Preço no Pix
-A Shopee não informa ao robô o preço do Pix, só o do cartão. Por isso o robô calcula o Pix com o desconto que aparece nos seus próprios posts (a linha do Pix comparada com a linha 💳). Ao ligar, ele mostra no Termux: `💠 Preço no Pix: X% mais barato que o cartão`.
-Para fixar outro valor, coloque no `config.json` a linha `"descontoPix": 7,` (troque 7 pela porcentagem).
-Na lista relâmpago com o atalho do Chrome, ele usa o preço do Pix que aparece na própria página.
+A Shopee não informa ao robô o preço do Pix. Esse preço é um cupom que muda de produto para produto, então o robô não tenta adivinhar: o rascunho vem com o preço do cartão, que é o mesmo do link.
+Para colocar o Pix, **responda o rascunho** no grupo (deslize a mensagem para o lado) e escreva por exemplo `pix 89,14`. O robô manda o rascunho de novo, com a mesma foto e com:
+`💰 Por: R$ 89,14 no Pix` e `💳 R$ 100,90 no cartão`.
+Se o preço do cartão também estiver diferente, escreva `pix 89,14 cartão 100,90`.
+Na lista relâmpago com o atalho do Chrome, ele já usa o preço do Pix que aparece na página.
