@@ -199,13 +199,36 @@ export async function escolherEEscrever(candidatos, { maximo, modelo, modo, extr
     : await viaAssinatura(system, entrada, modelo);
 
   const porId = new Map(candidatos.map((p) => [String(p.itemId), p]));
-  return (saida.escolhidos || [])
-    .filter((e) => porId.has(e.itemId))
-    .slice(0, maximo)
-    .map((e) => {
-      const produto = porId.get(e.itemId);
-      return { produto, motivo: e.motivo, mensagem: montarMensagem(e, produto) };
-    });
+  const usados = new Set();
+  const saidaFinal = [];
+  for (const e of saida.escolhidos || []) {
+    // Trava: o texto tem que ser do MESMO produto do link (o Claude pode trocar o número do produto)
+    let produto = porId.get(String(e.itemId));
+    if (!produto || parecenca(e.nome, produto.productName) < 0.5) {
+      const melhor = candidatos.map((p) => ({ p, n: parecenca(e.nome, p.productName) })).sort((a, b) => b.n - a.n)[0];
+      if (melhor && melhor.n >= 0.6) {
+        console.log(`   🔧 Corrigi o link de "${String(e.nome).slice(0, 40)}" (o número do produto estava trocado).`);
+        produto = melhor.p;
+      } else {
+        console.log(`   🚫 Descartei "${String(e.nome).slice(0, 40)}": o texto não bate com nenhum produto da lista.`);
+        continue;
+      }
+    }
+    if (usados.has(String(produto.itemId))) continue;
+    usados.add(String(produto.itemId));
+    saidaFinal.push({ produto, motivo: e.motivo, mensagem: montarMensagem(e, produto) });
+    if (saidaFinal.length >= maximo) break;
+  }
+  return saidaFinal;
+}
+
+/** Quanto o nome escrito pelo Claude parece com o nome do anúncio (0 a 1). */
+function parecenca(nomeEscrito, nomeAnuncio) {
+  const pal = (t) => new Set(String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length > 2 && !/^\d+(ml|g)?$/.test(w)));
+  const a = pal(nomeEscrito), b = pal(nomeAnuncio);
+  if (!a.size || !b.size) return 0;
+  return [...a].filter((w) => b.has(w)).length / a.size;
 }
 
 /**

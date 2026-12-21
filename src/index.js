@@ -197,7 +197,7 @@ async function trocarPeloMaisBarato(p) {
       .sort((a, b) => a.precoFinal - b.precoFinal)[0];
     if (melhor && melhor.precoFinal < p.precoFinal * 0.99 && String(melhor.itemId) !== String(p.itemId)) {
       console.log(`   🔁 Mais barato em outra loja: ${p.productName.slice(0, 40)} R$ ${p.precoFinal} → R$ ${melhor.precoFinal} (${lojasAutorizadasRodada.get(String(melhor.shopId))})`);
-      Object.assign(p, { itemId: melhor.itemId, shopId: melhor.shopId, shopName: melhor.shopName, offerLink: melhor.offerLink,
+      Object.assign(p, { itemId: melhor.itemId, shopId: melhor.shopId, shopName: melhor.shopName, offerLink: melhor.offerLink, productLink: melhor.productLink,
         imageUrl: melhor.imageUrl || p.imageUrl, precoFinal: melhor.precoFinal, priceDiscountRate: melhor.priceDiscountRate,
         priceMin: melhor.priceMin, priceMax: melhor.priceMax, faixaPreco: null });
     }
