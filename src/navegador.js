@@ -14,11 +14,36 @@ function adb(args, timeout = 15000) {
   });
 }
 
+let erroFetch = '';
 async function chromeResponde() {
   try {
-    const r = await fetch(`${BASE}/json/version`, { signal: AbortSignal.timeout(3000) });
+    const r = await fetch(`${BASE}/json/version`, { signal: AbortSignal.timeout(4000) });
+    erroFetch = r.ok ? '' : `HTTP ${r.status}`;
     return r.ok;
-  } catch { return false; }
+  } catch (e) { erroFetch = e.cause?.code || e.message; return false; }
+}
+
+const DISPOSITIVO = ['-s', '127.0.0.1:5555'];
+
+/** Nomes das "portas" de depuração abertas pelo Chrome (ex.: chrome_devtools_remote). */
+async function portasDoChrome() {
+  const r = await adb([...DISPOSITIVO, 'shell', 'cat', '/proc/net/unix']);
+  const nomes = [...new Set([...r.saida.matchAll(/@([\w.]*devtools_remote[\w.]*)/g)].map((m) => m[1]))];
+  nomes.sort((x, y) => (y === 'chrome_devtools_remote') - (x === 'chrome_devtools_remote'));
+  return nomes;
+}
+
+async function encaminhar() {
+  const nomes = await portasDoChrome();
+  const tentar = nomes.length ? nomes : ['chrome_devtools_remote'];
+  let saida = '';
+  for (const nome of tentar) {
+    const f = await adb([...DISPOSITIVO, 'forward', `tcp:${PORTA}`, `localabstract:${nome}`]);
+    saida = f.saida;
+    if (await chromeResponde()) { console.log(`   🌐 Chrome conectado (${nome}).`); return true; }
+  }
+  ultimoErro = `portas do Chrome: ${nomes.join(', ') || 'nenhuma'}; forward: ${saida || 'ok'}; resposta: ${erroFetch || 'nenhuma'}`;
+  return false;
 }
 
 /** Liga o caminho até o Chrome. Devolve true se der para usar. */
@@ -28,14 +53,15 @@ export async function prepararChrome() {
   if (!v.ok) { ultimoErro = 'o programa adb não está instalado no Ubuntu (apt install adb)'; return false; }
   await adb(['connect', '127.0.0.1:5555']);
   const dev = await adb(['devices']);
-  if (!/127\.0\.0\.1:5555\tdevice\b/.test(dev.saida)) { ultimoErro = 'o adb não está conectado ao tablet (refaça o pareamento da depuração sem fio)'; return false; }
-  await adb(['-s', '127.0.0.1:5555', 'forward', `tcp:${PORTA}`, 'localabstract:chrome_devtools_remote']);
-  if (await chromeResponde()) return true;
-  // Chrome fechado: abre
-  await adb(['-s', '127.0.0.1:5555', 'shell', 'am', 'start', '-n', 'com.android.chrome/com.google.android.apps.chrome.Main']);
-  for (let i = 0; i < 10 && !(await chromeResponde()); i++) await esperar(1500);
-  if (await chromeResponde()) return true;
-  ultimoErro = 'o Chrome não liberou o acesso (confira se a "Depuração USB" está ligada)';
+  if (!/127\.0\.0\.1:5555\s+device\b/.test(dev.saida)) {
+    ultimoErro = `o adb não está conectado ao tablet (ligue a Depuração por Wi-Fi e refaça o "adb connect"). Aparelhos: ${dev.saida.replace(/\n/g, ' ').slice(0, 150)}`;
+    return false;
+  }
+  if (await encaminhar()) return true;
+  // Chrome fechado: abre e tenta de novo
+  await adb([...DISPOSITIVO, 'shell', 'am', 'start', '-n', 'com.android.chrome/com.google.android.apps.chrome.Main']);
+  for (let i = 0; i < 6; i++) { await esperar(2000); if (await encaminhar()) return true; }
+  ultimoErro = `o Chrome não liberou o acesso (${ultimoErro})`;
   return false;
 }
 
@@ -76,8 +102,13 @@ export async function precoNaPagina(url, { espera = 25000 } = {}) {
   if (!url || !(await prepararChrome())) return null;
   let aba;
   try {
-    const r = await fetch(`${BASE}/json/new?${url}`, { method: 'PUT', signal: AbortSignal.timeout(8000) });
-    aba = await r.json();
+    let texto = '';
+    for (const method of ['PUT', 'GET']) {
+      const r = await fetch(`${BASE}/json/new?${encodeURI(url)}`, { method, signal: AbortSignal.timeout(8000) });
+      texto = await r.text();
+      try { aba = JSON.parse(texto); break; } catch { aba = { erro: texto }; }
+    }
+    if (!aba?.webSocketDebuggerUrl) throw new Error(`resposta sem aba: ${JSON.stringify(aba).slice(0, 150)}`);
   } catch (e) { ultimoErro = `não consegui abrir a aba (${e.message})`; return null; }
   const conversa = conversar(aba.webSocketDebuggerUrl);
   try {
