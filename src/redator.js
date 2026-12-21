@@ -198,22 +198,13 @@ export async function escolherEEscrever(candidatos, { maximo, modelo, modo, extr
     ? await viaApi(system, entrada, modelo)
     : await viaAssinatura(system, entrada, modelo);
 
-  const porId = new Map(candidatos.map((p) => [String(p.itemId), p]));
   const usados = new Set();
   const saidaFinal = [];
   for (const e of saida.escolhidos || []) {
     // Trava: o texto tem que ser do MESMO produto do link (o Claude pode trocar o número do produto)
-    let produto = porId.get(String(e.itemId));
-    if (!produto || parecenca(e.nome, produto.productName) < 0.5) {
-      const melhor = candidatos.map((p) => ({ p, n: parecenca(e.nome, p.productName) })).sort((a, b) => b.n - a.n)[0];
-      if (melhor && melhor.n >= 0.6) {
-        console.log(`   🔧 Corrigi o link de "${String(e.nome).slice(0, 40)}" (o número do produto estava trocado).`);
-        produto = melhor.p;
-      } else {
-        console.log(`   🚫 Descartei "${String(e.nome).slice(0, 40)}": o texto não bate com nenhum produto da lista.`);
-        continue;
-      }
-    }
+    const { produto, corrigido } = produtoDoTexto(e.nome, e.itemId, candidatos);
+    if (!produto) { console.log(`   🚫 Descartei "${String(e.nome).slice(0, 40)}": o texto não bate com nenhum produto da lista.`); continue; }
+    if (corrigido) console.log(`   🔧 Corrigi o link de "${String(e.nome).slice(0, 40)}" (o número do produto estava trocado).`);
     if (usados.has(String(produto.itemId))) continue;
     usados.add(String(produto.itemId));
     saidaFinal.push({ produto, motivo: e.motivo, mensagem: montarMensagem(e, produto) });
@@ -222,10 +213,38 @@ export async function escolherEEscrever(candidatos, { maximo, modelo, modo, extr
   return saidaFinal;
 }
 
+/**
+ * Qual produto da lista o texto do Claude descreve. Usa o itemId que ele mandou, a não ser que o nome escrito
+ * bata bem melhor com outro produto. Nenhum batendo bem: { produto: null } (o rascunho é descartado).
+ */
+export function produtoDoTexto(nome, itemId, candidatos) {
+  const doId = candidatos.find((p) => String(p.itemId) === String(itemId)) || null;
+  const nDoId = doId ? parecenca(nome, doId.productName) : 0;
+  const melhor = candidatos.map((p) => ({ p, n: parecenca(nome, p.productName) })).sort((a, b) => b.n - a.n)[0];
+  // 0.75: palavras que só o texto tem (ex.: "Aqua-Fresh" num anúncio de "Probiotics") derrubam a nota
+  if (melhor && melhor.p !== doId && melhor.n >= 0.75 && melhor.n > nDoId + 0.15) return { produto: melhor.p, corrigido: true };
+  if (doId && nDoId >= 0.75) return { produto: doId, corrigido: false };
+  return { produto: null };
+}
+
+// Palavras genéricas (não dizem QUAL produto é) e traduções comuns (o Claude escreve em português, o anúncio em inglês)
+const GENERICAS = new Set(('the and for with com para por sem dos das de da do new novo nova original oficial official korea coreia coreano coreana '
+  + 'skin pele facial face rosto spf pa50 spf50 spf50+ unidade unid').split(' '));
+const TRADUCAO = { acido: 'acid', hipocloroso: 'hypochlorous', bruma: 'mist', creme: 'cream', serum: 'serum', tonico: 'toner',
+  essencia: 'essence', oleo: 'oil', espuma: 'foam', limpeza: 'cleansing', limpador: 'cleanser', mascara: 'mask', arroz: 'rice',
+  protetor: 'sun', solar: 'sun', sunscreen: 'sun', olhos: 'eye', labial: 'lip', labios: 'lip', ampola: 'ampoule', agua: 'water',
+  probioticos: 'probiotics', caracol: 'snail', centelha: 'centella', cha: 'tea', verde: 'green', vitamina: 'vitamin', gel: 'gel',
+  hidratante: 'moisturizer', calmante: 'calming', clareador: 'brightening', niacinamida: 'niacinamide', peptideo: 'peptide',
+  peptideos: 'peptide', peptides: 'peptide', colageno: 'collagen', ceramida: 'ceramide', ceramidas: 'ceramide', ceramides: 'ceramide',
+  pantenol: 'panthenol', hialuronico: 'hyaluronic', salicilico: 'salicylic', mel: 'honey', cogumelo: 'mushroom', azul: 'blue',
+  maca: 'apple', limao: 'lemon', pepino: 'cucumber', camomila: 'chamomile', aloe: 'aloe', babosa: 'aloe', retinal: 'retinal',
+  argila: 'clay', esfoliante: 'exfoliating', poros: 'pore', poro: 'pore', pores: 'pore', capsulas: 'capsule', capsules: 'capsule' };
+
 /** Quanto o nome escrito pelo Claude parece com o nome do anúncio (0 a 1). */
 export function parecenca(nomeEscrito, nomeAnuncio) {
   const pal = (t) => new Set(String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length > 2 && !/^\d+(ml|g)?$/.test(w)));
+    .replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length > 2 && !/^\d+(ml|g)?$/.test(w) && !GENERICAS.has(w))
+    .map((w) => TRADUCAO[w] || w));
   const a = pal(nomeEscrito), b = pal(nomeAnuncio);
   if (!a.size || !b.size) return 0;
   return [...a].filter((w) => b.has(w)).length / a.size;

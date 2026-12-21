@@ -7,7 +7,7 @@ import { buscarProdutos, resolverLoja, expandirLink, extrairIds, buscarProdutoPo
 import { conectar, acharGrupo, enviar, aoReceberMensagem, aoGuardarMensagem, idsDosGrupos, mensagemCitada } from './whatsapp.js';
 import { guardar, buscarParecida, totalDoGrupo, lerExportacao, salvarAgora, CHAT_IMPORTADO, buscarPorLink, nomeDoProdutoNoPost, precoPostado } from './memoria.js';
 import { precoNaPagina, prepararChrome, motivoChrome } from './navegador.js';
-import { referenciaDe, aceitarCom, decidirPreco, trocarPrecosNoTexto, numeroBR } from './precos.js';
+import { referenciaDe, aceitarCom, decidirPreco, trocarPrecosNoTexto, numeroBR, mesmoProduto, palavrasNome } from './precos.js';
 import { modoRedator, escolherEEscrever, escreverEscolhidos, temDoisPrecos, testarClaude, configurarPix, completarPix } from './redator.js';
 import { relatorioGanhos } from './ganhos.js';
 import { interpretar } from './assistente.js';
@@ -115,7 +115,7 @@ async function enviarRascunho(grupoId, produto, mensagem, responderA, { pularInc
   if (!produto.precoDaPagina && lerConfig().navegador !== false) {
     const tamanho = (String(produto.productName).match(/\d+(?:[.,]\d+)?\s?(?:ml|g)\b/i) || [''])[0];
     const ref = referenciaDe(produto);
-    const pg = await precoNaPagina(produto.productLink || produto.offerLink, { tamanho, aceitar: aceitarCom(ref) }).catch(() => null);
+    const pg = await precoNaPagina(produto.productLink || produto.offerLink, { tamanho, aceitar: aceitarCom(ref), itemId: produto.itemId }).catch(() => null);
     const d = decidirPreco(produto, pg);
     if (!pg) console.log(`   👀 Não abri a página no Chrome: ${motivoChrome() || 'sem resposta'}`);
     if (d.pix || d.cartao) {
@@ -137,28 +137,13 @@ async function enviarRascunho(grupoId, produto, mensagem, responderA, { pularInc
   const enviada = await enviar(grupoId, mensagem, produto.imageUrl, responderA);
   if (f) {
     const nome = String(produto.productName || '').slice(0, 60);
-    const como = f.menorDaFaixa ? `Usei o menor preço da faixa (${reais(produto.precoFinal)} no cartão)`
+    const como = f.menorDaFaixa ? `A página só mostrou a faixa, sem a opção escolhida: usei ${reais(produto.precoFinal)} (NÃO confirmado)`
       : produto.precoDaPagina ? `Usei o preço conferido na página (${reais(produto.precoFinal)} no cartão)`
         : `Não consegui conferir na página: usei o menor preço da Shopee (${reais(produto.precoFinal)})`;
     await enviar(grupoId, `⚠️ Confira a opção: o anúncio "${nome}" tem opções de ${reais(f.min)} a ${reais(f.max)}${f.pix ? ' no Pix' : ''} (tamanhos, mini ou kits). `
       + `${como}. Abra o link e veja se é a opção certa.`, null, enviada || undefined).catch(() => {});
   }
   return enviada || true;
-}
-
-/** Tamanhos do nome (ex.: "50ml", "125g") para não confundir versões. */
-const tamanhos = (t) => new Set((String(t).toLowerCase().match(/\d+\s?(ml|g)\b/g) || []).map((x) => x.replace(/\s/g, '')));
-const palavrasNome = (t) => new Set(String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-  .replace(/\[[^\]]*\]/g, ' ').split(/[^a-z0-9+]+/).filter((w) => w.length > 2 && !/^\d+(ml|g)?$/.test(w)));
-
-/** É o mesmo produto? (as palavras do nome batem e o tamanho, se houver, é igual) */
-function mesmoProduto(a, b) {
-  const A = palavrasNome(a), B = palavrasNome(b);
-  if (!A.size || !B.size) return false;
-  const comum = [...A].filter((w) => B.has(w)).length;
-  if (comum / Math.min(A.size, B.size) < 0.8) return false;
-  const ta = tamanhos(a), tb = tamanhos(b);
-  return !(ta.size && tb.size && ![...ta].some((x) => tb.has(x)));
 }
 
 /** Procura o mesmo produto mais barato nas lojas autorizadas e troca o anúncio, se achar. */
@@ -383,14 +368,27 @@ async function rodadaInterna(config, grupoId, opcoes) {
   }
 
   const enviados = lerEnviados();
+  let feitos = 0, pulados = 0;
   for (const { produto, mensagem } of itens) {
-    if (!(await enviarRascunho(grupoId, produto, mensagem, undefined, { pularIncerto: true }))) continue;
+    if (!(await enviarRascunho(grupoId, produto, mensagem, undefined, { pularIncerto: true }))) { pulados++; continue; }
+    feitos++;
     enviados[produto.itemId] = { ts: Date.now(), preco: produto.precoFinal };
     enviados[chaveNome(produto.productName)] = { ts: Date.now(), preco: produto.precoFinal };
     salvarEnviados(enviados);
     await new Promise((r) => setTimeout(r, 4000 + Math.random() * 4000));
   }
-  console.log(`✅ ${itens.length} rascunhos enviados para "${config.grupoRascunhos}".`);
+  console.log(`✅ ${feitos} rascunhos enviados para "${config.grupoRascunhos}"${pulados ? ` (${pulados} pulados: preço não confirmado na página)` : ''}.`);
+  if (opcoes.manual && pulados) {
+    await enviar(grupoId, `ℹ️ ${feitos} rascunho(s) feitos. Pulei ${pulados} oferta(s) com várias opções (tamanhos/kits) porque não consegui confirmar o preço certo na página.`, null, opcoes.msg).catch(() => {});
+  }
+}
+
+/** Modo manual: produto que o Claude não escreveu (ou que a trava descartou) ganha a versão simples. */
+function completarLote(lote, itens, relampago = false) {
+  const feitos = new Set(itens.map((i) => i.produto));
+  const faltam = lote.filter((p) => !feitos.has(p));
+  if (faltam.length) console.log(`   ✏️  ${faltam.length} produto(s) sem texto do Claude: vão na versão simples.`);
+  return [...itens, ...faltam.map((p) => ({ produto: p, mensagem: (relampago ? '⚡ *Oferta relâmpago*\n\n' : '') + mensagemSimples(p) }))];
 }
 
 // ---------- Modo manual: ela cola links da Shopee no grupo de rascunhos ----------
@@ -442,7 +440,7 @@ async function diagnosticarPreco(link) {
   L.push(`4️⃣ Referência para conferir o Pix: ${ref ? `${rs(ref.valor)} (${ref.origem}); Pix aceito entre ${rs(ref.valor * ref.min)} e ${rs(ref.valor * ref.max)}` : 'nenhuma (várias opções e nunca postado)'}`);
   // 3) Página no Chrome
   const tamanho = (String(p.productName).match(/\d+(?:[.,]\d+)?\s?(?:ml|g)\b/i) || [''])[0];
-  const pg = await precoNaPagina(p.productLink || p.offerLink, { tamanho, aceitar: aceitarCom(ref) }).catch(() => null);
+  const pg = await precoNaPagina(p.productLink || p.offerLink, { tamanho, aceitar: aceitarCom(ref), itemId: p.itemId }).catch(() => null);
   if (!pg) L.push(`5️⃣ Chrome: ❌ ${motivoChrome() || 'não abriu'}`);
   else {
     const vistos = (pg.vistos || []).map((v) => v.pix ? `Pix ${rs(v.pix)}${v.cartao ? ` / cartão ${rs(v.cartao)}` : ''}`
@@ -673,7 +671,7 @@ async function tratarLinks(grupoId, texto, msg) {
     try {
       if (modo === 'simples') throw new Error('modo simples');
       contextoDaMemoria(lote);
-      itens = await escreverEscolhidos(lote, { modelo: config.modeloClaude, modo, relampago });
+      itens = completarLote(lote, await escreverEscolhidos(lote, { modelo: config.modeloClaude, modo, relampago }), relampago);
     } catch (e) {
       console.log(`⚠️  O Claude não conseguiu escrever agora (${e.message}). Mandando a versão simples.`);
       itens = lote.map((p) => ({ produto: p, mensagem: (relampago ? '⚡ *Oferta relâmpago*\n\n' : '') + mensagemSimples(p) }));
@@ -737,7 +735,7 @@ async function tratarListaRelampago(grupoId, shopId, link, lojas, config, msg) {
     try {
       if (modo === 'simples') throw new Error('modo simples');
       contextoDaMemoria(lote);
-      itens = await escreverEscolhidos(lote, { modelo: config.modeloClaude, modo, relampago: true });
+      itens = completarLote(lote, await escreverEscolhidos(lote, { modelo: config.modeloClaude, modo, relampago: true }), true);
     } catch (e) {
       console.log(`⚠️  O Claude não conseguiu escrever agora (${e.message}). Mandando a versão simples.`);
       itens = lote.map((p) => ({ produto: p, mensagem: '⚡ *Oferta relâmpago*\n\n' + mensagemSimples(p) }));

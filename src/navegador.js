@@ -75,16 +75,41 @@ function conversar(wsUrl) {
     const m = JSON.parse(ev.data);
     if (m.id && pendentes.has(m.id)) { pendentes.get(m.id)(m); pendentes.delete(m.id); }
   };
-  const aberto = new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('não conectou na aba')); });
-  const chamar = (method, params = {}) => new Promise((res) => { const n = ++id; pendentes.set(n, res); ws.send(JSON.stringify({ id: n, method, params })); });
+  // Se a aba fechar/cair, ninguém fica esperando para sempre (senão a rodada trava)
+  ws.onclose = () => { for (const res of pendentes.values()) res({ error: { message: 'aba fechada' } }); pendentes.clear(); };
+  const aberto = Promise.race([
+    new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('não conectou na aba')); }),
+    esperar(15000).then(() => { throw new Error('a aba não respondeu'); }),
+  ]);
+  const chamar = (method, params = {}, limite = 15000) => new Promise((res) => {
+    const n = ++id;
+    const t = setTimeout(() => { pendentes.delete(n); res({ error: { message: `${method}: sem resposta` } }); }, limite);
+    pendentes.set(n, (m) => { clearTimeout(t); res(m); });
+    try { ws.send(JSON.stringify({ id: n, method, params })); } catch (e) { clearTimeout(t); pendentes.delete(n); res({ error: { message: e.message } }); }
+  });
   return { aberto, chamar, fechar: () => { try { ws.close(); } catch {} } };
 }
 
 const numero = (t) => Number(String(t).replace(/\./g, '').replace(',', '.'));
 
 /** Lê os preços do texto da página do produto. */
+// Começo das seções de OUTROS produtos (recomendados, mais da loja...): o preço delas nunca é o do produto
+const OUTROS_PRODUTOS = /escolhas\s+populares|voc[eê]\s+tamb[eé]m\s+pode\s+gostar|produtos?\s+(?:semelhantes|similares|relacionados|recomendados)|recomendados?\s+para\s+voc[eê]|mais\s+(?:produtos\s+)?d[ae]s?s?t?a\s+loja|do\s+mesmo\s+vendedor|outros\s+produtos|quem\s+viu\s+(?:este|esse)|you\s+may\s+also\s+like|similar\s+products|from\s+the\s+same\s+shop|top\s+picks/i;
+const SEPARADOR = '\n\u2063\n'; // separa o texto visível do texto escondido (veja LER_TEXTO)
+
+/** Corta o trecho na seção de outros produtos (só depois do primeiro preço, para não cortar o produto). */
+function soDoProduto(trecho) {
+  const primeiroPreco = trecho.search(/R\$/);
+  if (primeiroPreco < 0) return trecho;
+  const resto = trecho.slice(primeiroPreco);
+  const i = resto.search(OUTROS_PRODUTOS);
+  return i < 0 ? trecho : trecho.slice(0, primeiroPreco + i);
+}
+
 export function lerPrecosDoTexto(texto) {
-  const t = String(texto || '').replace(/\u00a0/g, ' ');
+  const t = String(texto || '').replace(/\u00a0/g, ' ').split(SEPARADOR).map(soDoProduto).join('\n')
+    // Preço do ShopeeVIP ("Este item sai por R$62,50 com o ShopeeVIP") não é o preço de todo mundo
+    .replace(/R\$\s*\d[\d.]*(?:,\d{1,2})?(?=[^$\n]{0,40}shopee\s*vip)/gi, '');
   const V = 'R\\$\\s*(\\d{1,3}(?:\\.\\d{3})*(?:,\\d{2})?)';
   const FX = `${V}\\s*[-–]\\s*${V}`;
   // Preço com desconto: "R$89,14 no Pix com cupom" ou "R$78,02 com cupom" (às vezes só pelo cupom, sem dizer Pix)
@@ -92,8 +117,10 @@ export function lerPrecosDoTexto(texto) {
   const fp = t.match(new RegExp(`${FX}\\s*${DESC}`, 'i'));
   const pix = fp ? null : t.match(new RegExp(`${V}\\s*${DESC}`, 'i'));
   // Preço normal (cartão): "ou R$100,90 sem cupom ..." ou só "ou R$83,90"
-  const fc = t.match(new RegExp(`ou\\s+${FX}`, 'i'));
-  const cartao = fc ? null : t.match(new RegExp(`ou\\s+${V}(?![\\d,])`, 'i'));
+  // "ou" como palavra (não o fim de "economizou", "ganhou"...)
+  const OU = '(?<![A-Za-zÀ-ÿ])ou';
+  const fc = t.match(new RegExp(`${OU}\\s+${FX}`, 'i'));
+  const cartao = fc ? null : t.match(new RegExp(`${OU}\\s+${V}(?![\\d,])`, 'i'));
   // Sem Pix/cupom: preço em destaque seguido do preço riscado e do desconto ("R$47,90 R$92,00 -48%")
   const destaque = !pix && !fp && !cartao && !fc ? t.match(new RegExp(`${V}\\s*${V}\\s*-\\s*\\d{1,2}\\s*%`)) : null;
   const faixa = !!fp || !!fc || new RegExp(FX).test(t.slice(0, 3000));
@@ -187,7 +214,7 @@ const LER_TEXTO = `function () {
     const partes = [];
     const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: (n) => /^(SCRIPT|STYLE|NOSCRIPT)$/.test(n.parentNode && n.parentNode.nodeName) ? 2 : 1 });
     while (w.nextNode() && partes.length < 4000) { const v = w.currentNode.nodeValue.trim(); if (v) partes.push(v); }
-    t = t + '\\n' + partes.join(' ');
+    t = t + '\\n\\u2063\\n' + partes.join(' ');
   }
   return t.slice(0, 12000);
 }`;
@@ -195,8 +222,9 @@ const LER_TEXTO = `function () {
 // Tenta escolher a opção do tamanho do produto (ex.: "50ml"), nunca mini/kit, nunca botão de comprar
 const ESCOLHER_OPCAO = `function (tamanho) {
   const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-  const proibido = /compr|carrinho|adicionar|pagar|finalizar|chat|seguir|loja/i;
-  const todos = [...document.querySelectorAll('button, [role=button], div, span, label')].filter((e) => vis(e) && e.childElementCount <= 3);
+  const proibido = /compr|carrinho|adicionar|pagar|finalizar|chat|seguir|loja|frete|envio|parcel|cupo/i;
+  // Nunca toca em link (cartão de outro produto, loja...): só nas opções do próprio produto
+  const todos = [...document.querySelectorAll('button, [role=button], div, span, label')].filter((e) => vis(e) && e.childElementCount <= 3 && !e.closest('a[href]'));
   const txt = (e) => (e.innerText || '').trim();
   if (tamanho) {
     const alvo = tamanho.toLowerCase().replace(/\\s/g, '');
@@ -204,7 +232,7 @@ const ESCOLHER_OPCAO = `function (tamanho) {
       && !/mini|kit|combo|amostra|sample|\\bx\\s?\\d|\\d\\s?x\\b|unid/i.test(t) && !proibido.test(t); });
     if (op) { op.click(); return 'opcao: ' + txt(op); }
   }
-  const abrir = todos.find((e) => /^(selecione|selecionar|varia[cç][aã]o|op[cç][oõ]es|escolha)/i.test(txt(e)) && txt(e).length < 60 && !proibido.test(txt(e)));
+  const abrir = todos.find((e) => /^(selecione|selecionar|varia[cç][aã]o|op[cç][oõ]es|escolha)(?![a-zà-ú])/i.test(txt(e)) && txt(e).length < 60 && !proibido.test(txt(e)));
   if (abrir) { abrir.click(); return 'abri: ' + txt(abrir); }
   return '';
 }`;
@@ -214,14 +242,21 @@ const FECHAR_E_ROLAR = `function (volta) {
   const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const fechar = [...document.querySelectorAll('button, [role=button], div, span, svg, i')].filter((e) => {
     const rot = ((e.getAttribute('aria-label') || '') + ' ' + (e.className && e.className.baseVal !== undefined ? e.className.baseVal : e.className || '') + ' ' + (e.textContent || '').trim().slice(0, 3)).toLowerCase();
-    return vis(e) && (/close|fechar|dismiss/.test(rot) || /^[×✕x]$/.test((e.textContent || '').trim()));
+    return vis(e) && !e.closest('a[href]') && !/compr|carrinho|adicionar|pagar/i.test((e.textContent || '').slice(0, 60))
+      && (/\\bclose|fechar|dismiss/.test(rot) || /^[×✕x]$/.test((e.textContent || '').trim()));
   });
   if (fechar.length) fechar[0].click();
   if (volta >= 3) window.scrollBy(0, Math.round(window.innerHeight * 0.6));
 }`;
 
 /** Abre a página no Chrome do tablet e devolve { pix, cartao, faixa, texto } (ou null se não deu). */
-export async function precoNaPagina(url, { espera = 35000, tamanho = '', aceitar = null } = {}) {
+/** Número do produto num endereço da Shopee (…-i.LOJA.ITEM ou /product/LOJA/ITEM). */
+export function itemDaUrl(h) {
+  const m = String(h || '').match(/-i\.\d+\.(\d+)|\/product\/\d+\/(\d+)/);
+  return m ? m[1] || m[2] : '';
+}
+
+export async function precoNaPagina(url, { espera = 35000, tamanho = '', aceitar = null, itemId = '' } = {}) {
   if (!url || !(await prepararChrome())) return null;
   let aba;
   try { aba = await abrirAba(url); }
@@ -236,13 +271,26 @@ export async function precoNaPagina(url, { espera = 35000, tamanho = '', aceitar
     let texto = '';
     let precos = { pix: 0, cartao: 0, faixa: false };
     let volta = 0;
+    let itemVisto = '';
     const vistos = []; // todos os preços que apareceram (para escolher o mais perto do esperado)
     while (Date.now() < fim) {
       await esperar(2000);
       volta++;
       const r = await conversa.chamar('Runtime.evaluate', {
-        expression: `(${aba.navegar} && window.__robo) || !document.body ? "" : (${LER_TEXTO})()`, returnByValue: true });
-      texto = r?.result?.result?.value || '';
+        expression: `JSON.stringify([location.href, (${aba.navegar} && window.__robo) || !document.body ? "" : (${LER_TEXTO})()])`, returnByValue: true });
+      let href = '';
+      try { [href, texto] = JSON.parse(r?.result?.result?.value || '["",""]'); } catch { texto = ''; }
+      // A página é de OUTRO produto (tocou num recomendado, redirecionou...): nada daqui vale
+      const item = itemDaUrl(href);
+      if (item) {
+        itemVisto ||= item;
+        if ((itemId && item !== String(itemId)) || item !== itemVisto) {
+          ultimoErro = `a página mudou para outro produto (${item})`;
+          precos = { pix: 0, cartao: 0, faixa: false };
+          texto = '';
+          break;
+        }
+      }
       precos = lerPrecosDoTexto(texto);
       if (precos.pix || precos.faixaPix) vistos.push({ pix: precos.pix, cartao: precos.cartao, faixaPix: precos.faixaPix, faixaCartao: precos.faixaCartao });
       // Preço único: aceita se estiver perto do esperado (senão pode ser mini/kit: tenta outra opção)

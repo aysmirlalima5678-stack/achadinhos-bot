@@ -115,3 +115,28 @@ test('trocar preços: Pix igual/maior que cartão vira preço único', () => {
 test('trocar preços: texto sem 💰 devolve null', () => {
   assert.equal(trocarPrecosNoTexto('sem preço', 1, 2), null);
 });
+
+// ---- Regressões da revisão ----
+test('opções + referência: ponta da faixa não conta como preço confirmado', () => {
+  const d = decidirPreco(variado(52.9, 354.55, 85), pagina([{ faixaPix: { min: 52.9, max: 354.55 } }]));
+  assert.equal(d.pix, 52.9);
+  assert.ok(d.faixaPix, 'tem que vir marcada para a rodada automática pular');
+});
+
+test('opções + referência: opção escolhida na página é confirmada', () => {
+  const d = decidirPreco(variado(52.9, 354.55, 85), pagina([{ faixaPix: { min: 52.9, max: 354.55 } }, { pix: 79.94, cartao: 85.9 }]));
+  assert.deepEqual([d.pix, d.cartao, !!d.faixaPix], [79.94, 85.9, false]);
+});
+
+test('opções sem cartão na página: não inventa cartão a partir do post antigo', () => {
+  const d = decidirPreco(variado(50, 300, 120), pagina([{ pix: 100 }]));
+  assert.equal(d.pix, 100);
+  assert.equal(d.cartao, 100);
+});
+
+test('sem referência: Pix fora das opções da Shopee é recusado', () => {
+  const d = decidirPreco(variado(50, 90), pagina([{ pix: 20 }], { pix: 20 }));
+  assert.equal(d.pix, 0);
+  const d2 = decidirPreco(variado(50, 90), pagina([{ pix: 79.94 }], { pix: 79.94 }));
+  assert.deepEqual([d2.pix, d2.cartao], [79.94, 79.94]);
+});

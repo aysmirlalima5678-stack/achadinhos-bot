@@ -22,6 +22,12 @@ const PAGINAS = {
   '/mini': `<body><div>R$20,00 no Pix</div><button>Mini 5ml</button></body>`,
   '/rolar': `<body><div style="height:3000px">fotos</div><div id=p></div>
     <script>new IntersectionObserver((e)=>{if(e[0].isIntersecting)p.innerText='R$89,14 no Pix com cupom >\\nou R$100,90 sem cupom'}).observe(p)</script></body>`,
+  // Página sem opção do tamanho, com "Escolhas Populares" (cabeçalho e cartão que leva a OUTRO produto)
+  '/Produto-i.1.111': `<body><h1>Relief Sun Aqua-Fresh 50ml com nome comprido demais para ser opção de tamanho</h1>
+    <div>R$20,00 no Pix</div>
+    <div onclick="location.href='/Outro-i.1.222'">Escolhas Populares</div>
+    <a href="/Outro-i.1.222"><div>Sun Cream 50ml</div></a></body>`,
+  '/Outro-i.1.222': `<body><div>R$62,90 no Pix</div><div>ou R$69,90</div></body>`,
   '/cupom': `<body><div>R$78,02 com cupom ></div><div>ou R$83,90</div></body>`,
   '/demora': `<body><div id=p>Carregando...</div><script>setTimeout(()=>p.innerText='R$89,14 no Pix com cupom\\nou R$100,90 sem cupom',3000)</script></body>`,
 };
@@ -75,6 +81,20 @@ test('"com cupom" e "ou R$"', opc, async () => {
 test('página que demora para carregar', opc, async () => {
   const r = await precoNaPagina(`${base}/demora`);
   assert.deepEqual([r.pix, r.cartao], [89.14, 100.9]);
+});
+
+test('nunca toca em produto recomendado nem sai da página do produto', opc, async () => {
+  const produto = { itemId: '111', precoFinal: 69.9, faixaPreco: null };
+  const r = await precoNaPagina(`${base}/Produto-i.1.111`, { tamanho: '50ml', aceitar: aceitarCom(referenciaDe(produto)), itemId: '111', espera: 18000 });
+  assert.ok(r, 'leu a página');
+  assert.equal(r.urlFinal.includes('-i.1.111'), true, `saiu para ${r.urlFinal}`);
+  assert.equal(decidirPreco(produto, r).pix, 0, 'o Pix do outro produto não pode ser usado');
+});
+
+test('página de outro produto (número diferente do esperado): não usa nada', opc, async () => {
+  const produto = { itemId: '111', precoFinal: 69.9, faixaPreco: null };
+  const r = await precoNaPagina(`${base}/Outro-i.1.222`, { aceitar: aceitarCom(referenciaDe(produto)), itemId: '111', espera: 8000 });
+  assert.equal(decidirPreco(produto, r).pix, 0);
 });
 
 test('fecha as abas que abriu', opc, async () => {

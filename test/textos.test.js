@@ -64,3 +64,55 @@ test('trava texto x link: nomes diferentes não passam', () => {
   assert.ok(parecenca('Beauty of Joseon Relief Sun Aqua-Fresh: Rice + B5 50ml', 'Beauty Of Joseon Clear Rice Sun Cream Aqua Fresh 50ml') >= 0.6);
   assert.equal(parecenca('', 'x'), 0);
 });
+
+// ---- Regressões da revisão ----
+import { produtoDoTexto } from '../src/redator.js';
+import { mesmoProduto } from '../src/precos.js';
+import { itemDaUrl } from '../src/navegador.js';
+
+test('página: preço do ShopeeVIP não é o preço', () => {
+  const r = lerPrecosDoTexto('R$69,90 R$99,00 -30%\nEste item sai por R$62,50 com o ShopeeVIP');
+  assert.deepEqual([r.pix, r.cartao], [0, 69.9]);
+  const r2 = lerPrecosDoTexto('R$59,90 com cupom ShopeeVIP\nR$69,90 no Pix\nou R$75,00');
+  assert.deepEqual([r2.pix, r2.cartao], [69.9, 75]);
+});
+
+test('página: "economizou R$" não é o "ou R$" do cartão', () => {
+  const r = lerPrecosDoTexto('R$ 69,90\nVocê economizou R$ 20,00');
+  assert.equal(r.cartao, 0);
+});
+
+test('página: preço dos produtos recomendados (Escolhas Populares) é ignorado', () => {
+  const r = lerPrecosDoTexto('Produto X\nR$69,90 R$99,00 -30%\nEscolhas Populares\nSérum Y\nR$45,90 no Pix\nou R$50,00');
+  assert.deepEqual([r.pix, r.cartao], [0, 69.9]);
+  const r2 = lerPrecosDoTexto('Produto X\nR$62,90 no Pix\nou R$69,90\nVocê também pode gostar\nR$10,00 no Pix');
+  assert.deepEqual([r2.pix, r2.cartao], [62.9, 69.9]);
+  // Texto escondido (depois do separador) também é cortado na seção de recomendados
+  const r3 = lerPrecosDoTexto('Produto X\n\u2063\nProduto X R$62,90 no Pix Mais desta loja R$5,00 no Pix');
+  assert.equal(r3.pix, 62.9);
+});
+
+test('endereço da Shopee: número do produto', () => {
+  assert.equal(itemDaUrl('https://shopee.com.br/Bruma-Dr.Althea-i.123.456789?sp=1'), '456789');
+  assert.equal(itemDaUrl('https://shopee.com.br/product/123/987'), '987');
+  assert.equal(itemDaUrl('https://s.shopee.com.br/9KkYNQqCDF'), '');
+});
+
+test('mesmo produto: versões diferentes do Relief Sun não são trocadas', () => {
+  assert.equal(mesmoProduto('Beauty Of Joseon Relief Sun Rice + Probiotics 50ml', 'Beauty of Joseon Relief Sun Aqua Fresh Rice B5 50ml'), false);
+  assert.equal(mesmoProduto('Beauty Of Joseon Relief Sun Rice + Probiotics 50ml', '[OFFICIAL] Beauty of Joseon Relief Sun : Rice + Probiotics 50ml'), true);
+});
+
+test('trava texto x link: nome em português não derruba o produto certo', () => {
+  const lista = [{ itemId: '1', productName: 'Dr.Althea Rapid Hypochlorous Acid Rescue Mist 100ml' }, { itemId: '2', productName: 'SKIN1004 Madagascar Centella Ampoule 55ml' }];
+  assert.equal(produtoDoTexto('Bruma Dr.Althea Ácido Hipocloroso', '1', lista).produto.itemId, '1');
+  assert.equal(produtoDoTexto('Bruma Dr.Althea Ácido Hipocloroso', '2', lista).produto.itemId, '1'); // número trocado: corrige
+  assert.equal(produtoDoTexto('Anua Heartleaf Toner', '1', lista).produto, null);
+});
+
+test('trava texto x link: Aqua-Fresh escrito para o anúncio do Probiotics é recusado', () => {
+  const so = [{ itemId: '1', productName: 'Beauty Of Joseon Relief Sun Rice + Probiotics SPF50+ 50ml' }];
+  assert.equal(produtoDoTexto('Beauty of Joseon Relief Sun Aqua-Fresh: Rice + B5 50ml', '1', so).produto, null);
+  const os2 = [...so, { itemId: '2', productName: 'Beauty of Joseon Relief Sun Aqua-Fresh Rice B5 SPF50+ 50ml' }];
+  assert.equal(produtoDoTexto('Beauty of Joseon Relief Sun Aqua-Fresh: Rice + B5 50ml', '1', os2).produto.itemId, '2');
+});
