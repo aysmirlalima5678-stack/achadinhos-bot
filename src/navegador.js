@@ -116,7 +116,7 @@ async function abrirPelaTela(url) {
     const abas = await listaDeAbas();
     const nova = abas.find((t) => !antes.has(t.id) && t.url && t.url !== 'about:blank')
       || abas.find((t) => antes.has(t.id) && antes.get(t.id) !== t.url && /shopee|^http/i.test(t.url));
-    if (nova) return { ws: nova.webSocketDebuggerUrl, id: nova.id, criada: false, navegar: false };
+    if (nova) return { ws: nova.webSocketDebuggerUrl, id: nova.id, criada: true, navegar: false };
   }
   throw new Error('o Chrome não mostrou a aba do link');
 }
@@ -200,7 +200,11 @@ export async function precoNaPagina(url, { espera = 25000 } = {}) {
     ultimoErro = e.message;
     return null;
   } finally {
+    // Terminou de olhar: fecha a aba
+    if (aba.criada) {
+      const r = await Promise.race([conversa.chamar('Page.close').catch(() => null), esperar(3000).then(() => null)]);
+      if (!r || r.error) await fecharAba(aba.id);
+    }
     conversa.fechar();
-    if (aba.criada) await fecharAba(aba.id);
   }
 }

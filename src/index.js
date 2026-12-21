@@ -394,6 +394,9 @@ async function carregarLojasAutorizadas(config) {
 let geracao = 0; // muda quando ela manda "parar": os envios em andamento são cancelados
 const cancelado = (g) => g !== geracao;
 
+/** Pedaço do texto da página em volta de uma palavra (para diagnóstico). */
+const trechoPerto = (texto, re) => { const i = String(texto).search(re); return i < 0 ? '' : String(texto).slice(Math.max(0, i - 150), i + 250); };
+
 const numeroBR = (t) => Number(String(t).replace(/\./g, '').replace(',', '.'));
 
 /** Troca as linhas de preço (💰 e 💳) do rascunho. cartao = 0 mantém o do rascunho. */
@@ -458,6 +461,7 @@ async function tratarLinks(grupoId, texto, msg) {
     const pg = await precoNaPagina(link);
     const resp = !pg ? `❌ Abri o Chrome, mas a página não respondeu: ${motivoChrome()}.`
       : pg.pix || pg.cartao ? `✅ Chrome funcionando! Li na página: Pix ${pg.pix ? reais(pg.pix) : '—'} | cartão ${pg.cartao ? reais(pg.cartao) : '—'}${pg.faixa ? ' (com várias opções)' : ''}`
+        + (pg.pix && !pg.cartao ? `\n\nTrecho da página perto do preço:\n${trechoPerto(pg.texto, /no\s+Pix/i)}` : '')
       : `⚠️ Abri a página, mas não achei o preço do Pix. Começo do que apareceu:\n\n${pg.texto.slice(0, 400)}`;
     console.log(`   ${resp.split('\n')[0]}`);
     await enviar(grupoId, resp, null, msg).catch(() => {});
