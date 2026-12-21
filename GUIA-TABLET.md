@@ -158,6 +158,48 @@ Mensagens curtas como "ok", "obrigada" e "kkk" são ignoradas.
 ## Login do Claude (token de longa duração)
 O login normal do Claude Code expira. Para o robô, use um token de longa duração (vale cerca de 1 ano):
 1. Pare o robô (CTRL e depois c, duas vezes) até aparecer `~ $`.
+2. `proot-distro login ubuntu`, depois `cd /root/achadinhos-bot && git pull && npm run login`
+3. Abra o link que aparecer no navegador, entre na sua conta do Claude e autorize. Cole o código de volta no Termux e aperte Enter.
+4. O robô pega o token sozinho, testa e grava no `.env`. Espere aparecer **✅ Funcionou!** (não precisa copiar nada).
+5. Se aparecer ❌, rode `npm run login` de novo.
+6. `exit` e ligue de novo com `./robo.sh`.
+
+## Importar o histórico do grupo oficial (arquivo "Exportar conversa")
+1. Coloque o arquivo `_chat.txt` na pasta **Downloads** do tablet (ex.: mande para você mesma e baixe no tablet).
+   Se ele vier como `.zip`, abra no app **Meus Arquivos** e extraia.
+2. No Termux, com a linha `~ $`, dê permissão de acesso aos arquivos (só na primeira vez):
+   `termux-setup-storage` → toque em **Permitir**.
+3. Entre no Ubuntu: `proot-distro login ubuntu` → `cd /root/achadinhos-bot && git pull`
+4. Copie e importe: `cp /sdcard/Download/_chat.txt historico.txt && npm run importar`
+5. `exit` e ligue o robô com `./robo.sh`.
+
+## Ver os ganhos (comissões)
+Escreva no grupo **Crônicas da Milla**:
+- **ganhos** → ganhos de **ontem** (pedidos, comissão estimada, produtos que mais renderam)
+- **ganhos hoje** → ganhos de hoje até agora
+
+## Como o robô escolhe as ofertas automáticas
+- Só lojas autorizadas, e só ofertas que o Claude considera boas de verdade (o "desconto" do anúncio não basta).
+- Não repete o mesmo produto (nem em outro anúncio) a não ser que o preço tenha baixado pelo menos 3%.
+- Pula o produto se estiver mais de 10% mais caro do que você já postou no grupo nos últimos 4 meses.
+- Guarda o preço de cada produto todo dia e pula se estiver mais de 8% acima do menor preço dos últimos 60 dias.
+- Se o Claude não conseguir escolher (ex.: limite do plano), não manda nada naquela rodada.
+
+## Conversar com o robô no grupo (assistente)
+No **Crônicas da Milla**, escreva do seu jeito. Exemplos:
+- **ofertas** → faz uma rodada agora (além das automáticas)
+- "manda 5 ofertas da Jolse" · "tem promoção boa de protetor solar?"
+- "procura o sérum da Anua mais barato" (nas suas lojas) · "...em qualquer loja"
+- "quanto eu ganhei hoje?" · **ganhos** (ontem)
+- "muda os horários pra 9h, 15h e 21h" · "quero até 6 ofertas por rodada"
+- "adiciona essa loja NOME (link de um produto dela)" · "tira a loja NOME"
+- "quais lojas tão na lista?" · perguntas sobre produtos e skincare
+- **parar** · **teste claude**
+Mensagens curtas como "ok", "obrigada" e "kkk" são ignoradas.
+
+## Login do Claude (token de longa duração)
+O login normal do Claude Code expira. Para o robô, use um token de longa duração (vale cerca de 1 ano):
+1. Pare o robô (CTRL e depois c, duas vezes) até aparecer `~ $`.
 2. `proot-distro login ubuntu` e depois `claude setup-token`
 3. Abra o link que aparecer no navegador, entre na sua conta do Claude e autorize. Cole o código de volta no Termux.
 4. Vai aparecer um token que começa com `sk-ant-oat01-`. Copie (não mande para ninguém).

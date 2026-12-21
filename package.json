@@ -9,7 +9,8 @@
     "agora": "node src/index.js --agora",
     "testar-shopee": "node src/index.js --testar-shopee",
     "religar": "node src/index.js --religar",
-    "importar": "node src/index.js --importar historico.txt"
+    "importar": "node src/index.js --importar historico.txt",
+    "login": "node src/login.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.9.0",
