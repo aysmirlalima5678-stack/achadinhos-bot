@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import cron from 'node-cron';
 import { buscarProdutos, resolverLoja, expandirLink, extrairIds, buscarProdutoPorId, gerarLinkAfiliado, extrairLojaRelampago, buscarRelampagoDaLoja, ehMini, precoDoAnuncio } from './shopee.js';
 import { conectar, acharGrupo, enviar, aoReceberMensagem, aoGuardarMensagem, idsDosGrupos } from './whatsapp.js';
-import { guardar, buscarParecida, totalDoGrupo, lerExportacao, salvarAgora, CHAT_IMPORTADO, buscarPorLink, nomeDoProdutoNoPost, precoPostado } from './memoria.js';
-import { modoRedator, escolherEEscrever, escreverEscolhidos, temDoisPrecos, testarClaude } from './redator.js';
+import { guardar, buscarParecida, totalDoGrupo, lerExportacao, salvarAgora, CHAT_IMPORTADO, buscarPorLink, nomeDoProdutoNoPost, precoPostado, descontoPixDoHistorico } from './memoria.js';
+import { modoRedator, escolherEEscrever, escreverEscolhidos, temDoisPrecos, testarClaude, configurarPix, completarPix } from './redator.js';
 import { relatorioGanhos } from './ganhos.js';
 import { interpretar } from './assistente.js';
 
@@ -23,6 +23,7 @@ const reais = (v) => Number(v).toLocaleString('pt-BR', { style: 'currency', curr
 
 // Mensagem simples, usada só se não houver chave do Claude configurada.
 function mensagemSimples(p) {
+  completarPix(p);
   const precos = temDoisPrecos(p)
     ? [`💰 *Por: ${reais(p.precoPix)} no Pix*`, `💳 *${reais(p.precoCartao)} no cartão*`]
     : [`💰 *Por: ${reais(p.precoFinal)}* 🔥`];
@@ -86,6 +87,14 @@ let falhaDoClaude = null;
 let ultimoAvisoFalha = 0;
 
 /** Define o preço do anúncio (sem cair no preço do mini) e guarda a faixa de opções. */
+/** Desconto do Pix: o do config.json, senão o típico dos posts dela, senão 7%. */
+function prepararPix(config) {
+  const doHistorico = idsOficiais?.length ? descontoPixDoHistorico(idsOficiais) : null;
+  const pct = Number(config.descontoPix) > 0 ? Number(config.descontoPix) : (doHistorico ?? 7);
+  configurarPix(pct);
+  return { pct, origem: Number(config.descontoPix) > 0 ? 'config.json' : doHistorico ? 'seus posts' : 'padrão' };
+}
+
 function aplicarPreco(p) {
   const { preco, faixa } = precoDoAnuncio(p);
   p.precoFinal = preco;
@@ -313,6 +322,7 @@ async function rodada(opcoes = {}) {
 const finalizarSemItens = () => console.log('Nenhuma oferta nesta rodada (login do Claude expirado).');
 
 async function rodadaInterna(config, grupoId, opcoes) {
+  prepararPix(config);
   console.log(`\n⏰ ${new Date().toLocaleString('pt-BR', { timeZone: FUSO })}: buscando ofertas${opcoes.manual ? ' (pedido no grupo)' : ''}...`);
   falhaDoClaude = null;
   let itens;
@@ -369,6 +379,7 @@ let geracao = 0; // muda quando ela manda "parar": os envios em andamento são c
 const cancelado = (g) => g !== geracao;
 
 async function tratarLinks(grupoId, texto, msg) {
+  prepararPix(lerConfig());
   if (/^\s*(parar|pare|stop)\s*[.!]*\s*$/i.test(texto)) {
     geracao++;
     console.log('⏹️  Envios interrompidos a pedido.');
@@ -846,5 +857,7 @@ if (args.includes('--agora')) {
     aoReceberMensagem((chatId, texto, msg) => (chatId === grupoId ? tratarLinks(grupoId, texto, msg) : null), grupoId);
     console.log('👂 Ouvindo o grupo: cole um link da Shopee ou escreva o que precisa (ex.: "ofertas", "ganhos").');
   }
+  const pix = prepararPix(config);
+  console.log(`💠 Preço no Pix: ${pix.pct}% mais barato que o cartão (${pix.origem}).`);
   console.log(`🤖 Robô ligado! Rascunhos às ${config.horarios.join(', ')} (horário de Brasília) no grupo "${config.grupoRascunhos}".`);
 }

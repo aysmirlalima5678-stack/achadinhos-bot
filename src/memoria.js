@@ -170,3 +170,22 @@ export function precoPostado(nomeProduto, chats, dias = 120) {
   }
   return menor;
 }
+
+/** Desconto típico do Pix nos posts dela (posts com linha do Pix e linha 💳 do cartão). Devolve % ou null. */
+export function descontoPixDoHistorico(chats) {
+  const set = new Set(chats);
+  const razoes = [];
+  for (const m of carregar().msgs) {
+    if (!set.has(m.chat)) continue;
+    const linhas = m.texto.split('\n');
+    const pix = valor(linhas.find((l) => /pix/i.test(l) && /R\$/.test(l)) || '');
+    const cartao = valor(linhas.find((l) => /💳/.test(l) && /R\$/.test(l)) || '');
+    if (pix > 0 && cartao > 0) {
+      const r = pix / cartao;
+      if (r >= 0.8 && r < 0.995) razoes.push(r);
+    }
+  }
+  if (razoes.length < 5) return null;
+  razoes.sort((a, b) => a - b);
+  return Math.round((1 - razoes[Math.floor(razoes.length / 2)]) * 1000) / 10;
+}

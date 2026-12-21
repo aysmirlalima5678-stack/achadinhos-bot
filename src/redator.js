@@ -75,7 +75,7 @@ export function modoRedator(config) {
 }
 
 function montarEntrada(candidatos) {
-  const lista = candidatos.map((p) => ({
+  const lista = candidatos.map((p) => completarPix(p)).map((p) => ({
     itemId: String(p.itemId),
     nome: p.productName,
     preco: `R$ ${p.precoFinal.toFixed(2).replace('.', ',')}`,
@@ -145,6 +145,18 @@ async function viaApi(system, entrada, modelo) {
   return resp.parsed_output;
 }
 
+let descontoPix = 0;
+/** Define o desconto do Pix (%) usado quando a Shopee não informa o preço do Pix. */
+export function configurarPix(pct) { descontoPix = Number(pct) > 0 && Number(pct) < 30 ? Number(pct) : 0; }
+
+/** Sem preço do Pix da página: calcula pelo desconto do Pix (o preço da Shopee é o do cartão). */
+export function completarPix(p) {
+  if (p.precoPix > 0 || !descontoPix || !(p.precoFinal > 0)) return p;
+  p.precoCartao = p.precoCartao > 0 ? p.precoCartao : p.precoFinal;
+  p.precoPix = Math.round(p.precoCartao * (1 - descontoPix / 100) * 100) / 100;
+  return p;
+}
+
 const reaisBR = (v) => (Number.isInteger(Number(v)) ? `R$ ${Number(v)}` : `R$ ${Number(v).toFixed(2).replace('.', ',')}`);
 /** Só tem "dois preços" quando o Pix é realmente mais barato que o cartão. */
 export const temDoisPrecos = (p) => p.precoPix > 0 && p.precoCartao > 0 && p.precoPix < p.precoCartao;
@@ -153,6 +165,7 @@ const limpo = (t) => String(t || '').replace(/\*/g, '').replace(/\s+/g, ' ').tri
 
 /** Monta a mensagem SEMPRE no modelo fixo dela. */
 export function montarMensagem(partes, produto) {
+  completarPix(produto);
   const precos = temDoisPrecos(produto)
     ? `💰 *Por: ${reaisBR(produto.precoPix)} no Pix* 🔥\n💳 *${reaisBR(produto.precoCartao)} no cartão*`
     : `💰 *Por: ${reaisBR(produto.precoFinal)}* 🔥`;
