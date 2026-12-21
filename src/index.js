@@ -8,6 +8,7 @@ import { conectar, acharGrupo, enviar, aoReceberMensagem, aoGuardarMensagem, ids
 import { guardar, buscarParecida, totalDoGrupo, lerExportacao, salvarAgora, CHAT_IMPORTADO, buscarPorLink, nomeDoProdutoNoPost, precoPostado } from './memoria.js';
 import { modoRedator, escolherEEscrever, escreverEscolhidos, temDoisPrecos, testarClaude } from './redator.js';
 import { relatorioGanhos } from './ganhos.js';
+import { interpretar } from './assistente.js';
 
 const FUSO = 'America/Sao_Paulo';
 const ARQ_ENVIADOS = 'enviados.json';
@@ -118,13 +119,19 @@ async function trocarPeloMaisBarato(p) {
 }
 
 /** Busca os candidatos SOMENTE nas lojas autorizadas. */
-async function coletarCandidatos(config) {
+const normal = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+async function coletarCandidatos(config, opcoes = {}) {
   const f = config.filtros;
   const enviados = lerEnviados();
 
-  // 1) Descobre o número de cada loja autorizada
+  // 1) Descobre o número de cada loja autorizada (ou só da loja que ela pediu)
   const lojasOk = new Map(); // shopId -> nome
-  for (const loja of config.lojas) {
+  const lojasDaBusca = opcoes.loja
+    ? config.lojas.filter((l) => normal(l.nome).includes(normal(opcoes.loja)) || normal(opcoes.loja).includes(normal(l.nome)))
+    : config.lojas;
+  if (opcoes.loja && !lojasDaBusca.length) throw new Error(`não achei a loja "${opcoes.loja}" na sua lista`);
+  for (const loja of lojasDaBusca) {
     try {
       const id = await resolverLoja(loja);
       if (id) lojasOk.set(String(id), loja.nome);
@@ -164,6 +171,22 @@ async function coletarCandidatos(config) {
       candidatos.set(String(p.itemId), p);
     }
   };
+
+  // Pedido de um tipo de produto (ex.: "protetor solar"): busca pelo termo e fica só com as lojas autorizadas
+  if (opcoes.termo) {
+    for (const ordem of [1, 4]) {
+      for (let pagina = 1; pagina <= 3; pagina++) {
+        try {
+          const lista = await buscarProdutos({ palavraChave: opcoes.termo, ordem, limite: 50, pagina });
+          considerar(lista);
+          if (lista.length < 50) break;
+        } catch (e) { console.log(`⚠️  "${opcoes.termo}": ${e.message}`); break; }
+      }
+    }
+    fs.writeFileSync(ARQ_HIST, JSON.stringify(hist));
+    console.log(`   (busca por "${opcoes.termo}" | filtrados: ${motivos.repetido} repetidos, ${motivos.caroVsGrupo} mais caros que no grupo, ${motivos.caroVsHistorico} acima do menor preço recente)`);
+    return [...candidatos.values()];
+  }
 
   // 2) Produtos de cada loja (mais vendidos + maior desconto/relevância)
   for (const [shopId, nome] of lojasOk) {
@@ -217,13 +240,13 @@ function notaDaOferta(p) {
 }
 
 /** Escolhe e escreve. Devolve [{ produto, mensagem }]. */
-async function prepararMensagens(config) {
-  const todos = await coletarCandidatos(config);
+async function prepararMensagens(config, opcoes = {}) {
+  const todos = await coletarCandidatos(config, opcoes);
   console.log(`🔎 ${todos.length} produtos candidatos nas lojas autorizadas.`);
   if (!todos.length) return [];
   // Manda para o Claude só as melhores pela nota (lista enxuta = melhor escolha e menos limite gasto)
   const candidatos = todos.sort((a, b) => notaDaOferta(b) - notaDaOferta(a)).slice(0, config.filtros.candidatosParaClaude || 40);
-  const max = config.filtros.maximoPorRodada;
+  const max = Math.min(Number(opcoes.maximo) || config.filtros.maximoPorRodada, 20);
 
   const modo = modoRedator(config);
   if (modo !== 'simples') {
@@ -248,14 +271,31 @@ async function prepararMensagens(config) {
     .map((p) => ({ produto: p, mensagem: mensagemSimples(p) }));
 }
 
-async function rodada() {
+let rodadaEmAndamento = false;
+
+/** Rodada de ofertas. opcoes: { manual, maximo, loja, termo, msg } (manual = pedida por ela no grupo). */
+async function rodada(opcoes = {}) {
   const config = lerConfig();
-  console.log(`\n⏰ ${new Date().toLocaleString('pt-BR', { timeZone: FUSO })}: buscando ofertas...`);
   const grupoId = await acharGrupo(config.grupoRascunhos, config.gruposProibidos);
   if (!grupoId) return;
+  if (rodadaEmAndamento) {
+    if (opcoes.manual) await enviar(grupoId, '⏳ Já estou buscando ofertas agora, espera essa terminar.', null, opcoes.msg).catch(() => {});
+    return;
+  }
+  rodadaEmAndamento = true;
+  try { await rodadaInterna(config, grupoId, opcoes); } finally { rodadaEmAndamento = false; }
+}
 
+async function rodadaInterna(config, grupoId, opcoes) {
+  console.log(`\n⏰ ${new Date().toLocaleString('pt-BR', { timeZone: FUSO })}: buscando ofertas${opcoes.manual ? ' (pedido no grupo)' : ''}...`);
   falhaDoClaude = null;
-  const itens = await prepararMensagens(config);
+  let itens;
+  try { itens = await prepararMensagens(config, opcoes); }
+  catch (e) {
+    if (opcoes.manual) await enviar(grupoId, `⚠️ Não consegui buscar: ${e.message}.`, null, opcoes.msg).catch(() => {});
+    return;
+  }
+  if (opcoes.manual && falhaDoClaude) ultimoAvisoFalha = 0; // no pedido manual, sempre explica a falha
   if (falhaDoClaude && Date.now() - ultimoAvisoFalha > 6 * 3600000) {
     ultimoAvisoFalha = Date.now();
     // Só diz "limite" quando o erro fala isso com todas as letras; senão mostra o motivo real
@@ -264,7 +304,11 @@ async function rodada() {
       ? `⚠️ Rodada sem ofertas: o limite de uso do seu Claude acabou por agora.\n\nMotivo: ${falhaDoClaude.slice(0, 200)}`
       : `⚠️ Rodada sem ofertas: o Claude do tablet deu erro.\n\nMotivo: ${falhaDoClaude.slice(0, 300)}\n\nEscreva *teste claude* aqui para testar.`).catch(() => {});
   }
-  if (!itens.length) { console.log('Nenhuma oferta boa nesta rodada.'); return; }
+  if (!itens.length) {
+    console.log('Nenhuma oferta boa nesta rodada.');
+    if (opcoes.manual && !falhaDoClaude) await enviar(grupoId, '🤷‍♀️ Não achei nenhuma oferta boa e nova agora (as que já mandei só voltam se o preço baixar).', null, opcoes.msg).catch(() => {});
+    return;
+  }
 
   const enviados = lerEnviados();
   for (const { produto, mensagem } of itens) {
@@ -322,9 +366,17 @@ async function tratarLinks(grupoId, texto, msg) {
     }
     return;
   }
+  // "ofertas" / "rodada" / "buscar ofertas": rodada na hora (sem gastar o assistente)
+  if (/^\W*(ofertas?|rodada|buscar ofertas|puxar ofertas|promo[cç](?:[aã]o|[oõ]es))\W*$/i.test(texto.trim())) {
+    await enviar(grupoId, '🔎 Buscando ofertas agora... (leva uns minutos)', null, msg).catch(() => {});
+    await rodada({ manual: true, msg });
+    return;
+  }
   const minhaGeracao = geracao;
   let links = [...new Set(texto.match(REGEX_LINK) || [])];
-  if (!links.length) return;
+  REGEX_LINK.lastIndex = 0;
+  // Sem link (e com pedido "adicionar loja" o link vai para o assistente): o assistente interpreta
+  if (!links.length || /(adiciona|coloca|inclui|remove|tira)\w*\s+(essa |esta |a |uma )?loja|nova loja/i.test(texto)) return atenderPedido(grupoId, texto, msg);
   const limite = Number(lerConfig().relampagoMaximo || 15);
   if (links.length > limite) {
     await enviar(grupoId, `Recebi ${links.length} links. Vou fazer só os ${limite} primeiros (para parar, escreva *parar*).`, null, msg);
@@ -532,6 +584,130 @@ async function tratarListaRelampago(grupoId, shopId, link, lojas, config, msg) {
   return true;
 }
 
+// ---------- Agendamento das rodadas (pode ser refeito quando ela muda os horários) ----------
+let tarefasRodada = [];
+function agendarRodadas() {
+  tarefasRodada.forEach((t) => t.stop());
+  tarefasRodada = lerConfig().horarios.map((h) => {
+    const [hora, min] = h.split(':').map(Number);
+    return cron.schedule(`${min} ${hora} * * *`, () => rodada().catch((e) => console.log('Erro:', e.message)), { timezone: FUSO });
+  });
+}
+
+// ---------- Assistente: ela escreve do jeito dela e o robô executa ----------
+const salvarConfig = (c) => fs.writeFileSync('config.json', JSON.stringify(c, null, 2) + '\n');
+const IGNORAR = /^\W*(ok+|blz|beleza|show|top|kk+|rs+|haha+|obrigad[ao]|valeu|vlw|sim|n[aã]o|t[aá]|certo|perfeito|amei|👍|❤️|🙏|😍)\W*$/i;
+
+/** Procura um produto específico e manda o rascunho do anúncio mais barato. */
+async function buscarProdutoEspecifico(grupoId, termo, todasAsLojas, msg) {
+  const config = lerConfig();
+  const lojas = await carregarLojasAutorizadas(config);
+  const palavras = String(termo).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+  let lista = [];
+  for (const ordem of [1, 4]) lista.push(...(await buscarProdutos({ palavraChave: termo, ordem, limite: 50 }).catch(() => [])));
+  const nota = (p) => palavras.filter((w) => p.productName.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().includes(w)).length / (palavras.length || 1);
+  lista = lista
+    .map((p) => ({ ...p, precoFinal: Number(p.priceMin ?? p.price ?? 0) }))
+    .filter((p) => p.precoFinal > 0 && p.offerLink && (todasAsLojas || lojas.has(String(p.shopId))) && nota(p) >= 0.75)
+    .sort((a, b) => a.precoFinal - b.precoFinal);
+  if (!lista.length) {
+    await enviar(grupoId, `🤷‍♀️ Não achei "${termo}"${todasAsLojas ? '' : ' nas suas lojas autorizadas'}. Se quiser, me peça para procurar em qualquer loja.`, null, msg);
+    return;
+  }
+  const p = lista[0];
+  contextoDaMemoria([p]);
+  let itens;
+  try { itens = await escreverEscolhidos([p], { modelo: config.modeloClaude, modo: modoRedator(config) }); }
+  catch { itens = [{ produto: p, mensagem: mensagemSimples(p) }]; }
+  for (const { produto, mensagem } of itens) await enviar(grupoId, mensagem, produto.imageUrl, msg);
+}
+
+async function atenderPedido(grupoId, texto, msg) {
+  if (texto.trim().length < 3 || IGNORAR.test(texto.trim())) return;
+  const config = lerConfig();
+  console.log(`\n🤖 Interpretando: "${texto.slice(0, 60)}"`);
+  let r;
+  try { r = await interpretar(texto, config); }
+  catch (e) {
+    console.log(`   ⚠️  Assistente: ${e.message}`);
+    await enviar(grupoId, `⚠️ Não consegui entender agora (o Claude do tablet deu erro: ${e.message.slice(0, 150)}).`, null, msg).catch(() => {});
+    return;
+  }
+  console.log(`   → ação: ${r.acao}`);
+  const responder = (t) => enviar(grupoId, t, null, msg).catch(() => {});
+  switch (r.acao) {
+    case 'buscar_ofertas':
+      await responder(r.resposta || '🔎 Buscando ofertas...');
+      await rodada({ manual: true, maximo: r.maximo, loja: r.loja, termo: r.termo, msg });
+      break;
+    case 'buscar_produto':
+      if (!r.termo) return responder(r.resposta || 'Qual produto você quer que eu procure?');
+      await responder(r.resposta || `🔎 Procurando ${r.termo}...`);
+      await buscarProdutoEspecifico(grupoId, r.termo, !!r.todasAsLojas, msg);
+      break;
+    case 'ganhos':
+      try { await responder(await relatorioGanhos(r.qual || 'ontem')); }
+      catch (e) { await responder(`⚠️ Não consegui buscar os ganhos agora (${e.message}).`); }
+      break;
+    case 'mudar_horarios': {
+      const hs = (r.horarios || []).map((h) => String(h).trim()).filter((h) => /^([01]?\d|2[0-3]):[0-5]\d$/.test(h))
+        .map((h) => h.padStart(5, '0'));
+      if (!hs.length || hs.length > 12) return responder('Me diga os horários assim: 9h, 15h e 21h.');
+      config.horarios = [...new Set(hs)].sort();
+      salvarConfig(config);
+      agendarRodadas();
+      await responder(`✅ Pronto! Rodadas automáticas às ${config.horarios.join(', ')}.`);
+      break;
+    }
+    case 'mudar_maximo': {
+      const n = Number(r.maximo);
+      if (!(n >= 1 && n <= 20)) return responder('Me diga um número de 1 a 20.');
+      config.filtros.maximoPorRodada = n;
+      salvarConfig(config);
+      await responder(`✅ Pronto! Agora são até ${n} ofertas por rodada.`);
+      break;
+    }
+    case 'adicionar_loja': {
+      const link = r.link || (texto.match(REGEX_LINK) || [])[0];
+      REGEX_LINK.lastIndex = 0;
+      if (!link) return responder('Me mande o link de um produto dessa loja (o link completo, do Chrome) que eu adiciono.');
+      const nome = r.loja || 'Loja nova';
+      const id = await resolverLoja({ nome, link }).catch(() => null);
+      if (!id) return responder('Não consegui identificar a loja por esse link. Mande o link completo de um produto dela.');
+      if (config.lojas.some((l) => normal(l.nome) === normal(nome))) return responder(`A loja ${nome} já está na lista.`);
+      config.lojas.push({ nome, link });
+      salvarConfig(config);
+      lojasAutorizadas = null;
+      await responder(`✅ Loja ${nome} adicionada! Ela entra nas próximas rodadas.`);
+      break;
+    }
+    case 'remover_loja': {
+      const antes = config.lojas.length;
+      config.lojas = config.lojas.filter((l) => !(r.loja && normal(l.nome).includes(normal(r.loja))));
+      if (config.lojas.length === antes) return responder(`Não achei a loja "${r.loja || ''}" na lista.`);
+      salvarConfig(config);
+      lojasAutorizadas = null;
+      await responder(`✅ Loja removida. Lojas agora: ${config.lojas.map((l) => l.nome).join(', ')}.`);
+      break;
+    }
+    case 'ver_config':
+      await responder([
+        '⚙️ *Como o robô está configurado*', '',
+        `⏰ Rodadas automáticas: ${config.horarios.join(', ')}`,
+        `🔢 Até ${config.filtros.maximoPorRodada} ofertas por rodada`,
+        `🏪 Lojas: ${config.lojas.map((l) => l.nome).join(', ')}`,
+        `🤖 Modelo: ${config.modeloClaude}`,
+      ].join('\n'));
+      break;
+    case 'parar':
+      geracao++;
+      await responder('⏹️ Parei os envios.');
+      break;
+    default:
+      await responder(r.resposta || 'Não entendi, pode repetir?');
+  }
+}
+
 // Véspera de data dupla da Shopee (3/3, 4/4 ... 11/11, 12/12)
 async function avisoDataDupla() {
   const amanha = new Date(new Date().toLocaleString('en-US', { timeZone: FUSO }));
@@ -618,18 +794,14 @@ if (args.includes('--agora')) {
   setTimeout(() => process.exit(0), 3000);
 } else {
   const config = lerConfig();
-  const executar = (fn) => () => fn().catch((e) => console.log('Erro:', e.message));
-  for (const h of config.horarios) {
-    const [hora, min] = h.split(':').map(Number);
-    cron.schedule(`${min} ${hora} * * *`, executar(rodada), { timezone: FUSO });
-  }
-  cron.schedule('0 20 * * *', executar(avisoDataDupla), { timezone: FUSO });
+  agendarRodadas();
+  cron.schedule('0 20 * * *', () => avisoDataDupla().catch((e) => console.log('Erro:', e.message)), { timezone: FUSO });
 
   // Fica "ouvindo" o grupo de rascunhos: link colado lá vira rascunho pronto
   const grupoId = await acharGrupo(config.grupoRascunhos, config.gruposProibidos);
   if (grupoId) {
     aoReceberMensagem((chatId, texto, msg) => (chatId === grupoId ? tratarLinks(grupoId, texto, msg) : null), grupoId);
-    console.log('👂 Ouvindo o grupo: cole um link da Shopee lá e eu devolvo o rascunho.');
+    console.log('👂 Ouvindo o grupo: cole um link da Shopee ou escreva o que precisa (ex.: "ofertas", "ganhos").');
   }
   console.log(`🤖 Robô ligado! Rascunhos às ${config.horarios.join(', ')} (horário de Brasília) no grupo "${config.grupoRascunhos}".`);
 }

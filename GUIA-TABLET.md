@@ -142,3 +142,15 @@ Escreva no grupo **Crônicas da Milla**:
 - Pula o produto se estiver mais de 10% mais caro do que você já postou no grupo nos últimos 4 meses.
 - Guarda o preço de cada produto todo dia e pula se estiver mais de 8% acima do menor preço dos últimos 60 dias.
 - Se o Claude não conseguir escolher (ex.: limite do plano), não manda nada naquela rodada.
+
+## Conversar com o robô no grupo (assistente)
+No **Crônicas da Milla**, escreva do seu jeito. Exemplos:
+- **ofertas** → faz uma rodada agora (além das automáticas)
+- "manda 5 ofertas da Jolse" · "tem promoção boa de protetor solar?"
+- "procura o sérum da Anua mais barato" (nas suas lojas) · "...em qualquer loja"
+- "quanto eu ganhei hoje?" · **ganhos** (ontem)
+- "muda os horários pra 9h, 15h e 21h" · "quero até 6 ofertas por rodada"
+- "adiciona essa loja NOME (link de um produto dela)" · "tira a loja NOME"
+- "quais lojas tão na lista?" · perguntas sobre produtos e skincare
+- **parar** · **teste claude**
+Mensagens curtas como "ok", "obrigada" e "kkk" são ignoradas.
