@@ -6,7 +6,7 @@ import cron from 'node-cron';
 import { buscarProdutos, resolverLoja, expandirLink, extrairIds, buscarProdutoPorId, gerarLinkAfiliado, extrairLojaRelampago, buscarRelampagoDaLoja } from './shopee.js';
 import { conectar, acharGrupo, enviar, aoReceberMensagem, aoGuardarMensagem, idsDosGrupos } from './whatsapp.js';
 import { guardar, buscarParecida, totalDoGrupo, lerExportacao, salvarAgora, CHAT_IMPORTADO, buscarPorLink, nomeDoProdutoNoPost, precoPostado } from './memoria.js';
-import { modoRedator, escolherEEscrever, escreverEscolhidos, temDoisPrecos } from './redator.js';
+import { modoRedator, escolherEEscrever, escreverEscolhidos, temDoisPrecos, testarClaude } from './redator.js';
 import { relatorioGanhos } from './ganhos.js';
 
 const FUSO = 'America/Sao_Paulo';
@@ -258,10 +258,11 @@ async function rodada() {
   const itens = await prepararMensagens(config);
   if (falhaDoClaude && Date.now() - ultimoAvisoFalha > 6 * 3600000) {
     ultimoAvisoFalha = Date.now();
-    const limite = /limit|usage|rate|quota|429/i.test(falhaDoClaude);
+    // Só diz "limite" quando o erro fala isso com todas as letras; senão mostra o motivo real
+    const limite = /usage limit|limit reached|hit your limit|rate[ _-]?limit|too many requests|\b429\b|limite de uso/i.test(falhaDoClaude);
     await enviar(grupoId, limite
-      ? '⚠️ Rodada sem ofertas: o limite de uso do seu Claude acabou por agora. Quando renovar, as ofertas voltam sozinhas.'
-      : `⚠️ Rodada sem ofertas: o Claude não respondeu (${falhaDoClaude.slice(0, 120)}).`).catch(() => {});
+      ? `⚠️ Rodada sem ofertas: o limite de uso do seu Claude acabou por agora.\n\nMotivo: ${falhaDoClaude.slice(0, 200)}`
+      : `⚠️ Rodada sem ofertas: o Claude do tablet deu erro.\n\nMotivo: ${falhaDoClaude.slice(0, 300)}\n\nEscreva *teste claude* aqui para testar.`).catch(() => {});
   }
   if (!itens.length) { console.log('Nenhuma oferta boa nesta rodada.'); return; }
 
@@ -300,6 +301,14 @@ async function tratarLinks(grupoId, texto, msg) {
     return;
   }
   // "ganhos" (ontem) ou "ganhos hoje": relatório de comissões
+  // "teste claude": testa o Claude Code do tablet e mostra o resultado ou o erro exato
+  if (/^\W*teste?\s+(o\s+)?claude\W*$/i.test(texto.trim())) {
+    console.log('\n🧪 Testando o Claude...');
+    const r = await testarClaude(lerConfig().modeloClaude);
+    console.log(`   ${r}`);
+    await enviar(grupoId, r, null, msg).catch(() => {});
+    return;
+  }
   // Aceita variações: "Ganhos", "ganhos de ontem", "ganhos hoje 🙏", "comissões", "relatório"...
   const curto = texto.trim().length <= 40 && !REGEX_LINK.test(texto);
   REGEX_LINK.lastIndex = 0;

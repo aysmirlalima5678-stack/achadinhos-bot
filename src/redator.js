@@ -120,7 +120,7 @@ function viaAssinatura(system, entrada, modelo) {
         }
         resolve(r.structured_output);
       } catch {
-        reject(new Error(`Claude Code não respondeu direito: ${(err || out).slice(0, 300)}`));
+        reject(new Error(`Claude Code não respondeu direito: ${(err || out || 'sem resposta (tempo esgotado?)').slice(0, 300)}`));
       }
     });
     proc.stdin.end(entrada);
@@ -205,4 +205,29 @@ A Aysmirla JÁ ESCOLHEU estes produtos. Preencha as partes de TODOS eles: não d
 escolha. Continua proibido inventar: se não souber os ativos com segurança, use só o que aparece no nome do produto.`;
   if (relampago) extra += `\nEstes produtos estão em OFERTA RELÂMPAGO (por tempo limitado): diga isso na chamada.`;
   return escolherEEscrever(produtos, { maximo: produtos.length, modelo, modo, extra });
+}
+
+/** Teste rápido do Claude Code do tablet, pelo mesmo caminho das rodadas (saída estruturada). */
+export async function testarClaude(modelo) {
+  const inicio = Date.now();
+  const schema = JSON.stringify({ type: 'object', properties: { resposta: { type: 'string' } }, required: ['resposta'], additionalProperties: false });
+  const args = ['-p', '--output-format', 'json', '--json-schema', schema, '--tools', '', '--no-session-persistence', '--model', modelo];
+  return new Promise((resolve) => {
+    const proc = spawn('claude', args, { cwd: os.tmpdir(), timeout: 3 * 60 * 1000 });
+    let out = '', err = '';
+    proc.stdout.on('data', (d) => (out += d));
+    proc.stderr.on('data', (d) => (err += d));
+    proc.on('error', (e) => resolve(`❌ Teste do Claude: não achei o Claude Code no tablet (${e.message}).`));
+    proc.on('close', (codigo) => {
+      const seg = Math.round((Date.now() - inicio) / 1000);
+      try {
+        const r = JSON.parse(out);
+        if (!r.is_error && r.structured_output) return resolve(`✅ Teste do Claude: funcionando (${modelo}, ${seg}s).`);
+        resolve(`❌ Teste do Claude: ${String(r.result || r.subtype || 'erro').slice(0, 400)}`);
+      } catch {
+        resolve(`❌ Teste do Claude (código ${codigo}, ${seg}s): ${(err || out || 'sem resposta').trim().slice(0, 400)}`);
+      }
+    });
+    proc.stdin.end('Responda só com a palavra ok no campo resposta.');
+  });
 }
