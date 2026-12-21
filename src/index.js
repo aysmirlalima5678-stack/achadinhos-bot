@@ -765,6 +765,16 @@ if (args.includes('--importar')) {
   process.exit(0);
 }
 
+// Token do Claude: limpa caracteres invisíveis que o teclado às vezes cola junto
+if (process.env.CLAUDE_CODE_OAUTH_TOKEN) {
+  const bruto = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  const limpo = bruto.replace(/[^A-Za-z0-9_-]/g, '');
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = limpo;
+  console.log(`🔑 Token do Claude: ${limpo.slice(0, 13)}...${limpo.slice(-4)} (${limpo.length} caracteres${bruto.length !== limpo.length ? `, removi ${bruto.length - limpo.length} caractere(s) estranho(s)` : ''})`);
+}
+// Linha "ANTHROPIC_API_KEY=" vazia não pode atrapalhar o login do Claude Code
+if (!process.env.ANTHROPIC_API_KEY) delete process.env.ANTHROPIC_API_KEY;
+
 // Mostra a versão do robô (para conferir se o tablet atualizou)
 try {
   const { execSync } = await import('node:child_process');
