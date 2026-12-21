@@ -6,6 +6,7 @@ import cron from 'node-cron';
 import { buscarProdutos, resolverLoja, expandirLink, extrairIds, buscarProdutoPorId, gerarLinkAfiliado, extrairLojaRelampago, buscarRelampagoDaLoja, ehMini, precoDoAnuncio } from './shopee.js';
 import { conectar, acharGrupo, enviar, aoReceberMensagem, aoGuardarMensagem, idsDosGrupos, mensagemCitada } from './whatsapp.js';
 import { guardar, buscarParecida, totalDoGrupo, lerExportacao, salvarAgora, CHAT_IMPORTADO, buscarPorLink, nomeDoProdutoNoPost, precoPostado } from './memoria.js';
+import { precoNaPagina, prepararChrome, motivoChrome } from './navegador.js';
 import { modoRedator, escolherEEscrever, escreverEscolhidos, temDoisPrecos, testarClaude, configurarPix, completarPix } from './redator.js';
 import { relatorioGanhos } from './ganhos.js';
 import { interpretar } from './assistente.js';
@@ -106,6 +107,20 @@ function aplicarPreco(p) {
 
 /** Manda o rascunho e, se o anúncio tiver opções de preços diferentes, avisa para conferir. */
 async function enviarRascunho(grupoId, produto, mensagem, responderA) {
+  // Abre o produto no Chrome do tablet, como uma pessoa, e usa o preço que aparece lá
+  if (!produto.precoDaPagina && lerConfig().navegador !== false) {
+    const pg = await precoNaPagina(produto.productLink || produto.offerLink).catch(() => null);
+    if (pg && !pg.faixa && (pg.pix || pg.cartao)) {
+      const novo = trocarPrecosNoTexto(mensagem, pg.pix, pg.cartao);
+      if (novo) {
+        mensagem = novo.texto;
+        produto.precoDaPagina = true;
+        produto.precoFinal = novo.vCartao;
+        console.log(`   👀 Preço da página: ${novo.novas.join(' | ')}`);
+      }
+    } else if (!pg) console.log(`   👀 Não abri a página no Chrome: ${motivoChrome() || 'sem resposta'}`);
+    else console.log('   👀 Página aberta, mas sem preço do Pix (ou com várias opções).');
+  }
   const enviada = await enviar(grupoId, mensagem, produto.imageUrl, responderA);
   const f = produto.faixaPreco;
   if (f && !produto.precoDaPagina) {
@@ -381,6 +396,23 @@ const cancelado = (g) => g !== geracao;
 
 const numeroBR = (t) => Number(String(t).replace(/\./g, '').replace(',', '.'));
 
+/** Troca as linhas de preço (💰 e 💳) do rascunho. cartao = 0 mantém o do rascunho. */
+function trocarPrecosNoTexto(texto, vPix, vCartaoNovo) {
+  const linhas = String(texto).split('\n');
+  const i = linhas.findIndex((l) => /💰/.test(l));
+  if (i < 0) return null;
+  const valorDe = (l) => { const m = (l || '').match(/R\$\s*([\d.]+(?:,\d{1,2})?)/); return m ? numeroBR(m[1]) : 0; };
+  const linhaCartao = linhas.findIndex((l) => /💳/.test(l));
+  const cartaoAntes = linhaCartao >= 0 ? valorDe(linhas[linhaCartao]) : valorDe(linhas[i]);
+  const vCartao = vCartaoNovo > 0 ? vCartaoNovo : cartaoAntes;
+  const r = (v) => (Number.isInteger(v) ? `R$ ${v}` : `R$ ${v.toFixed(2).replace('.', ',')}`);
+  const novas = vPix > 0 && vPix < vCartao
+    ? [`💰 *Por: ${r(vPix)} no Pix* 🔥`, `💳 *${r(vCartao)} no cartão*`]
+    : [`💰 *Por: ${r(vPix || vCartao)}* 🔥`];
+  linhas.splice(i, linhaCartao === i + 1 ? 2 : 1, ...novas);
+  return { texto: linhas.join('\n'), novas, vPix, vCartao };
+}
+
 /** Ela responde um rascunho com "pix 89,14" (e opcional "cartão 100,90"): o robô refaz com o preço certo. */
 async function corrigirPrecoDoRascunho(grupoId, texto, msg) {
   const pix = texto.match(/pix\D{0,6}(\d{1,4}(?:\.\d{3})*(?:,\d{1,2})?)/i);
@@ -389,20 +421,11 @@ async function corrigirPrecoDoRascunho(grupoId, texto, msg) {
   if (texto.trim().length > 60) return false;
   const citada = await mensagemCitada(msg);
   if (!citada?.texto || !/💰/.test(citada.texto)) return false;
-  const linhas = citada.texto.split('\n');
-  const i = linhas.findIndex((l) => /💰/.test(l));
-  const valorDe = (l) => { const m = (l || '').match(/R\$\s*([\d.]+(?:,\d{1,2})?)/); return m ? numeroBR(m[1]) : 0; };
-  const linhaCartao = linhas.findIndex((l) => /💳/.test(l));
-  const cartaoAntes = linhaCartao >= 0 ? valorDe(linhas[linhaCartao]) : valorDe(linhas[i]);
-  const vPix = pix ? numeroBR(pix[1]) : 0;
-  const vCartao = cartao ? numeroBR(cartao[1]) : cartaoAntes;
-  const r = (v) => (Number.isInteger(v) ? `R$ ${v}` : `R$ ${v.toFixed(2).replace('.', ',')}`);
-  const novas = vPix > 0 && vPix < vCartao
-    ? [`💰 *Por: ${r(vPix)} no Pix* 🔥`, `💳 *${r(vCartao)} no cartão*`]
-    : [`💰 *Por: ${r(vPix || vCartao)}* 🔥`];
-  linhas.splice(i, linhaCartao === i + 1 ? 2 : 1, ...novas);
+  const novo = trocarPrecosNoTexto(citada.texto, pix ? numeroBR(pix[1]) : 0, cartao ? numeroBR(cartao[1]) : 0);
+  if (!novo) return false;
+  const { texto: textoNovo, novas } = novo;
   console.log(`\n✏️  Preço corrigido no rascunho: ${novas.join(' | ')}`);
-  await enviar(grupoId, linhas.join('\n'), citada.imagem || null, msg);
+  await enviar(grupoId, textoNovo, citada.imagem || null, msg);
   return true;
 }
 
@@ -422,6 +445,22 @@ async function tratarLinks(grupoId, texto, msg) {
     const r = await testarClaude(lerConfig().modeloClaude);
     console.log(`   ${r}`);
     await enviar(grupoId, r, null, msg).catch(() => {});
+    return;
+  }
+  // "teste navegador [link]": abre um produto no Chrome do tablet e mostra o preço que leu
+  if (/^\W*teste?\s+(o\s+)?(navegador|chrome)\b/i.test(texto.trim())) {
+    const link = (texto.match(REGEX_LINK) || [])[0];
+    REGEX_LINK.lastIndex = 0;
+    if (!link) { await enviar(grupoId, 'Mande junto o link de um produto, assim: *teste navegador* https://shopee.com.br/...', null, msg).catch(() => {}); return; }
+    console.log(`\n🧪 Testando o Chrome com ${link}...`);
+    const ok = await prepararChrome();
+    if (!ok) { await enviar(grupoId, `❌ Não consegui usar o Chrome do tablet: ${motivoChrome()}.`, null, msg).catch(() => {}); return; }
+    const pg = await precoNaPagina(link);
+    const resp = !pg ? `❌ Abri o Chrome, mas a página não respondeu: ${motivoChrome()}.`
+      : pg.pix || pg.cartao ? `✅ Chrome funcionando! Li na página: Pix ${pg.pix ? reais(pg.pix) : '—'} | cartão ${pg.cartao ? reais(pg.cartao) : '—'}${pg.faixa ? ' (com várias opções)' : ''}`
+      : `⚠️ Abri a página, mas não achei o preço do Pix. Começo do que apareceu:\n\n${pg.texto.slice(0, 400)}`;
+    console.log(`   ${resp.split('\n')[0]}`);
+    await enviar(grupoId, resp, null, msg).catch(() => {});
     return;
   }
   // Aceita variações: "Ganhos", "ganhos de ontem", "ganhos hoje 🙏", "comissões", "relatório"...

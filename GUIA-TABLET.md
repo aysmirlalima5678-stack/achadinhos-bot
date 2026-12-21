@@ -213,3 +213,17 @@ Para colocar o Pix, **responda o rascunho** no grupo (deslize a mensagem para o 
 `💰 Por: R$ 89,14 no Pix` e `💳 R$ 100,90 no cartão`.
 Se o preço do cartão também estiver diferente, escreva `pix 89,14 cartão 100,90`.
 Na lista relâmpago com o atalho do Chrome, ele já usa o preço do Pix que aparece na página.
+
+## Robô olhando o preço no Chrome (como uma pessoa)
+Antes de mandar cada rascunho, o robô abre o produto no Chrome do tablet, lê o preço do Pix e o do cartão e coloca esses valores na mensagem. Se não conseguir, manda com o preço do cartão, como antes.
+
+**Configuração (uma vez só):**
+1. Configurações → Sobre o tablet → Informações do software → toque **7 vezes** em "Número de compilação".
+2. Configurações → **Opções do desenvolvedor**: ligue **Depuração USB**, **Depuração sem fio** e **Permanecer ativo**.
+3. No Termux: `proot-distro login ubuntu`, depois `apt update && apt install -y adb`
+4. Abra a tela dividida: **Configurações** em cima e **Termux** embaixo. Em Depuração sem fio → **Parear dispositivo com código de pareamento**. Aparecem um código de 6 números e um endereço tipo `192.168.0.10:41234`. No Termux: `adb pair 127.0.0.1:41234 123456` (troque pelos seus números).
+5. Na tela "Depuração sem fio", veja o **Endereço IP e porta** (outro número de porta). No Termux: `adb connect 127.0.0.1:PORTA` e depois `adb tcpip 5555`
+6. Abra o Chrome uma vez. No grupo, escreva `teste navegador` + o link de um produto.
+
+**Se o tablet reiniciar:** ligue a Depuração sem fio e repita só o passo 5 (não precisa parear de novo).
+Para desligar essa função, coloque `"navegador": false,` no `config.json`.
