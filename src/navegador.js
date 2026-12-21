@@ -28,11 +28,11 @@ export async function prepararChrome() {
   if (!v.ok) { ultimoErro = 'o programa adb não está instalado no Ubuntu (apt install adb)'; return false; }
   await adb(['connect', '127.0.0.1:5555']);
   const dev = await adb(['devices']);
-  if (!/\tdevice\b/.test(dev.saida)) { ultimoErro = 'o adb não está conectado ao tablet (refaça o pareamento da depuração sem fio)'; return false; }
-  await adb(['forward', `tcp:${PORTA}`, 'localabstract:chrome_devtools_remote']);
+  if (!/127\.0\.0\.1:5555\tdevice\b/.test(dev.saida)) { ultimoErro = 'o adb não está conectado ao tablet (refaça o pareamento da depuração sem fio)'; return false; }
+  await adb(['-s', '127.0.0.1:5555', 'forward', `tcp:${PORTA}`, 'localabstract:chrome_devtools_remote']);
   if (await chromeResponde()) return true;
   // Chrome fechado: abre
-  await adb(['shell', 'am', 'start', '-n', 'com.android.chrome/com.google.android.apps.chrome.Main']);
+  await adb(['-s', '127.0.0.1:5555', 'shell', 'am', 'start', '-n', 'com.android.chrome/com.google.android.apps.chrome.Main']);
   for (let i = 0; i < 10 && !(await chromeResponde()); i++) await esperar(1500);
   if (await chromeResponde()) return true;
   ultimoErro = 'o Chrome não liberou o acesso (confira se a "Depuração USB" está ligada)';
