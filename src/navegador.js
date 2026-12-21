@@ -90,10 +90,14 @@ export function lerPrecosDoTexto(texto) {
   const pix = t.match(new RegExp(`${V}\\s*no\\s+Pix`, 'i'));
   const pixFaixa = new RegExp(`[-–]\\s*${V}\\s*no\\s+Pix`, 'i').test(t);
   const cartao = t.match(new RegExp(`ou\\s+${V}\\s+sem\\s+cupom`, 'i'));
+  const fp = t.match(new RegExp(`${V}\\s*[-–]\\s*${V}\\s*no\\s+Pix`, 'i'));
+  const fc = t.match(new RegExp(`ou\\s+${V}\\s*[-–]\\s*${V}\\s+sem\\s+cupom`, 'i'));
   return {
     pix: pix && !pixFaixa ? numero(pix[1]) : 0,
     cartao: cartao ? numero(cartao[1]) : 0,
-    faixa,
+    faixa: faixa || !!fp,
+    faixaPix: fp ? { min: numero(fp[1]), max: numero(fp[2]) } : null,
+    faixaCartao: fc ? { min: numero(fc[1]), max: numero(fc[2]) } : null,
   };
 }
 
@@ -183,6 +187,23 @@ const LER_TEXTO = `function () {
   return t.slice(0, 12000);
 }`;
 
+// Tenta escolher a opção do tamanho do produto (ex.: "50ml"), nunca mini/kit, nunca botão de comprar
+const ESCOLHER_OPCAO = `function (tamanho) {
+  const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const proibido = /compr|carrinho|adicionar|pagar|finalizar|chat|seguir|loja/i;
+  const todos = [...document.querySelectorAll('button, [role=button], div, span, label')].filter((e) => vis(e) && e.childElementCount <= 3);
+  const txt = (e) => (e.innerText || '').trim();
+  if (tamanho) {
+    const alvo = tamanho.toLowerCase().replace(/\\s/g, '');
+    const op = todos.find((e) => { const t = txt(e); return t.length >= 2 && t.length <= 40 && t.toLowerCase().replace(/\\s/g, '').includes(alvo)
+      && !/mini|kit|combo|amostra|sample|\\bx\\s?\\d|\\d\\s?x\\b|unid/i.test(t) && !proibido.test(t); });
+    if (op) { op.click(); return 'opcao: ' + txt(op); }
+  }
+  const abrir = todos.find((e) => /^(selecione|selecionar|varia[cç][aã]o|op[cç][oõ]es|escolha)/i.test(txt(e)) && txt(e).length < 60 && !proibido.test(txt(e)));
+  if (abrir) { abrir.click(); return 'abri: ' + txt(abrir); }
+  return '';
+}`;
+
 // Fecha foto grande / janela na frente (botão de fechar) e rola a página para baixo
 const FECHAR_E_ROLAR = `function (volta) {
   const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
@@ -195,7 +216,7 @@ const FECHAR_E_ROLAR = `function (volta) {
 }`;
 
 /** Abre a página no Chrome do tablet e devolve { pix, cartao, faixa, texto } (ou null se não deu). */
-export async function precoNaPagina(url, { espera = 35000 } = {}) {
+export async function precoNaPagina(url, { espera = 35000, tamanho = '' } = {}) {
   if (!url || !(await prepararChrome())) return null;
   let aba;
   try { aba = await abrirAba(url); }
@@ -218,7 +239,13 @@ export async function precoNaPagina(url, { espera = 35000 } = {}) {
       texto = r?.result?.result?.value || '';
       precos = lerPrecosDoTexto(texto);
       if (precos.pix || precos.cartao) break;
-      if (precos.faixa && /no\s+Pix/i.test(texto)) break; // várias opções: não adianta esperar
+      // Várias opções: tenta escolher a do tamanho certo (como uma pessoa); depois de ~14s aceita a faixa
+      if (precos.faixa && volta >= 7 && precos.faixaPix) break;
+      if (precos.faixa && volta >= 2) {
+        const r2 = await conversa.chamar('Runtime.evaluate', { expression: `(${ESCOLHER_OPCAO})(${JSON.stringify(tamanho)})`, returnByValue: true }).catch(() => null);
+        const feito = r2?.result?.result?.value;
+        if (feito) { console.log(`   👆 ${feito}`); continue; }
+      }
       // Como uma pessoa: fecha foto/janela que estiver na frente e rola a página para baixo
       if (volta >= 2 && texto) {
         await conversa.chamar('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }).catch(() => {});

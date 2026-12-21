@@ -112,9 +112,18 @@ function aplicarPreco(p) {
  */
 async function enviarRascunho(grupoId, produto, mensagem, responderA, { pularIncerto = false } = {}) {
   if (!produto.precoDaPagina && lerConfig().navegador !== false) {
-    const pg = await precoNaPagina(produto.productLink || produto.offerLink).catch(() => null);
-    if (pg && !pg.faixa && (pg.pix || pg.cartao)) {
-      const novo = trocarPrecosNoTexto(mensagem, pg.pix, pg.cartao);
+    const tamanho = (String(produto.productName).match(/\d+(?:[.,]\d+)?\s?(?:ml|g)\b/i) || [''])[0];
+    const pg = await precoNaPagina(produto.productLink || produto.offerLink, { tamanho }).catch(() => null);
+    let pix = 0, cartao = 0;
+    if (pg && !pg.faixa && (pg.pix || pg.cartao)) { pix = pg.pix; cartao = pg.cartao; }
+    else if (pg?.faixaPix) {
+      // Várias opções e não deu para escolher: usa o menor preço da faixa e avisa
+      pix = pg.faixaPix.min;
+      cartao = pg.faixaCartao?.min || Number(produto.priceMin || produto.precoFinal);
+      produto.faixaPreco = { min: pg.faixaPix.min, max: pg.faixaPix.max, pix: true };
+    }
+    if (pix || cartao) {
+      const novo = trocarPrecosNoTexto(mensagem, pix, cartao);
       if (novo) {
         mensagem = novo.texto;
         produto.precoDaPagina = true;
@@ -122,7 +131,7 @@ async function enviarRascunho(grupoId, produto, mensagem, responderA, { pularInc
         console.log(`   👀 Preço da página: ${novo.novas.join(' | ')}`);
       }
     } else if (!pg) console.log(`   👀 Não abri a página no Chrome: ${motivoChrome() || 'sem resposta'}`);
-    else console.log('   👀 Página aberta, mas sem preço do Pix (ou com várias opções).');
+    else console.log('   👀 Página aberta, mas não achei o preço do Pix.');
   }
   const f = produto.faixaPreco;
   if (f && pularIncerto && !produto.precoDaPagina) {
@@ -132,8 +141,8 @@ async function enviarRascunho(grupoId, produto, mensagem, responderA, { pularInc
   const enviada = await enviar(grupoId, mensagem, produto.imageUrl, responderA);
   if (f) {
     const nome = String(produto.productName || '').slice(0, 60);
-    await enviar(grupoId, `⚠️ Confira a opção: o anúncio "${nome}" tem opções de ${reais(f.min)} a ${reais(f.max)} (tamanhos, mini ou kits). `
-      + `Usei ${reais(produto.precoFinal)}${produto.precoDaPagina ? ', o preço que aparece na página' : ''}. Abra o link e veja se é a opção certa.`, null, enviada || undefined).catch(() => {});
+    await enviar(grupoId, `⚠️ Confira a opção: o anúncio "${nome}" tem opções de ${reais(f.min)} a ${reais(f.max)}${f.pix ? ' no Pix' : ''} (tamanhos, mini ou kits). `
+      + `Usei ${f.pix || !produto.precoDaPagina ? 'o menor preço' : 'o preço que aparece na página'}: ${reais(produto.precoFinal)} no cartão. Abra o link e veja se é a opção certa.`, null, enviada || undefined).catch(() => {});
   }
   return enviada || true;
 }
@@ -376,7 +385,7 @@ async function rodadaInterna(config, grupoId, opcoes) {
 
   const enviados = lerEnviados();
   for (const { produto, mensagem } of itens) {
-    if (!(await enviarRascunho(grupoId, produto, mensagem, undefined, { pularIncerto: true }))) continue;
+    if (!(await enviarRascunho(grupoId, produto, mensagem))) continue;
     enviados[produto.itemId] = { ts: Date.now(), preco: produto.precoFinal };
     enviados[chaveNome(produto.productName)] = { ts: Date.now(), preco: produto.precoFinal };
     salvarEnviados(enviados);
