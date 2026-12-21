@@ -192,11 +192,10 @@ export async function enviar(grupoId, texto, imagemUrl, responderA) {
   if (!pronto) throw new Error('WhatsApp não está conectado');
   if (imagemUrl) {
     try {
-      await sock.sendMessage(grupoId, { image: { url: imagemUrl }, caption: texto }, responderA ? { quoted: responderA } : {});
-      return;
+      return await sock.sendMessage(grupoId, { image: { url: imagemUrl }, caption: texto }, responderA ? { quoted: responderA } : {});
     } catch {
       // se a imagem falhar, manda só o texto
     }
   }
-  await sock.sendMessage(grupoId, { text: texto }, responderA ? { quoted: responderA } : {});
+  return await sock.sendMessage(grupoId, { text: texto }, responderA ? { quoted: responderA } : {});
 }

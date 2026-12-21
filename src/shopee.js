@@ -275,3 +275,28 @@ export async function buscarRelampagoDaLoja(shopId) {
   if (itens[0]) console.log('   (relâmpago) exemplo de item:', JSON.stringify(sessao.items[0]).slice(0, 300));
   return { sessao: { inicio: sessao.start_time, fim: sessao.end_time }, itens };
 }
+
+// ---------- Tamanho mini e anúncios com várias opções ----------
+const PALAVRAS_MINI = /\b(mini|minis|miniatura|miniaturas|amostra|amostras|sample|samples|trial|travel|tamanho viagem|deluxe)\b/i;
+const PALAVRAS_KIT = /\b(kit|combo|duo|dupla|pack|leve \d|\d\s?(un|unid|unidades|pcs|x)\b)/i;
+
+/** O anúncio é de um produto mini/amostra? */
+export function ehMini(nome) {
+  const t = String(nome || '');
+  if (PALAVRAS_MINI.test(t)) return true;
+  const tams = [...t.toLowerCase().matchAll(/(\d+(?:[.,]\d+)?)\s?(ml|g)\b/g)].map((m) => Number(m[1].replace(',', '.')));
+  return tams.length > 0 && Math.max(...tams) <= 10;
+}
+
+/**
+ * Preço a usar para o anúncio. A Shopee só informa o menor e o maior preço das opções.
+ * Quando há opções com preços bem diferentes (ex.: mini + tamanho normal), o menor costuma
+ * ser o mini: usamos o maior (tamanho normal) e marcamos para ela conferir.
+ */
+export function precoDoAnuncio(p) {
+  const min = Number(p.priceMin ?? p.price ?? 0);
+  const max = Number(p.priceMax ?? 0);
+  if (!(max > min * 1.15) || !min) return { preco: min || max, faixa: null };
+  const kit = PALAVRAS_KIT.test(String(p.productName || ''));
+  return { preco: kit ? min : max, faixa: { min, max, usou: kit ? 'menor' : 'maior' } };
+}

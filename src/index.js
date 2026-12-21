@@ -3,7 +3,7 @@
 import 'dotenv/config';
 import fs from 'node:fs';
 import cron from 'node-cron';
-import { buscarProdutos, resolverLoja, expandirLink, extrairIds, buscarProdutoPorId, gerarLinkAfiliado, extrairLojaRelampago, buscarRelampagoDaLoja } from './shopee.js';
+import { buscarProdutos, resolverLoja, expandirLink, extrairIds, buscarProdutoPorId, gerarLinkAfiliado, extrairLojaRelampago, buscarRelampagoDaLoja, ehMini, precoDoAnuncio } from './shopee.js';
 import { conectar, acharGrupo, enviar, aoReceberMensagem, aoGuardarMensagem, idsDosGrupos } from './whatsapp.js';
 import { guardar, buscarParecida, totalDoGrupo, lerExportacao, salvarAgora, CHAT_IMPORTADO, buscarPorLink, nomeDoProdutoNoPost, precoPostado } from './memoria.js';
 import { modoRedator, escolherEEscrever, escreverEscolhidos, temDoisPrecos, testarClaude } from './redator.js';
@@ -85,6 +85,27 @@ let lojasAutorizadasRodada = new Map();
 let falhaDoClaude = null;
 let ultimoAvisoFalha = 0;
 
+/** Define o preço do anúncio (sem cair no preço do mini) e guarda a faixa de opções. */
+function aplicarPreco(p) {
+  const { preco, faixa } = precoDoAnuncio(p);
+  p.precoFinal = preco;
+  p.faixaPreco = faixa;
+  return p;
+}
+
+
+/** Manda o rascunho e, se o anúncio tiver opções de preços diferentes, avisa para conferir. */
+async function enviarRascunho(grupoId, produto, mensagem, responderA) {
+  const enviada = await enviar(grupoId, mensagem, produto.imageUrl, responderA);
+  const f = produto.faixaPreco;
+  if (f && !produto.precoDaPagina) {
+    const nome = String(produto.productName || '').slice(0, 60);
+    await enviar(grupoId, `⚠️ Confira o preço: o anúncio "${nome}" tem opções de ${reais(f.min)} a ${reais(f.max)} (pode ter mini ou kit). `
+      + `Usei ${reais(produto.precoFinal)}, o ${f.usou === 'maior' ? 'tamanho normal' : 'preço de 1 unidade'}. Abra o link e ajuste se precisar.`, null, enviada || undefined).catch(() => {});
+  }
+  return enviada;
+}
+
 /** Tamanhos do nome (ex.: "50ml", "125g") para não confundir versões. */
 const tamanhos = (t) => new Set((String(t).toLowerCase().match(/\d+\s?(ml|g)\b/g) || []).map((x) => x.replace(/\s/g, '')));
 const palavrasNome = (t) => new Set(String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
@@ -107,13 +128,15 @@ async function trocarPeloMaisBarato(p) {
   try {
     const lista = await buscarProdutos({ palavraChave: termo, ordem: 4, limite: 50 });
     const melhor = lista
-      .map((x) => ({ ...x, precoFinal: Number(x.priceMin ?? x.price ?? 0) }))
-      .filter((x) => x.precoFinal > 0 && x.offerLink && lojasAutorizadasRodada.has(String(x.shopId)) && mesmoProduto(p.productName, x.productName))
+      .map((x) => aplicarPreco({ ...x }))
+      .filter((x) => x.precoFinal > 0 && x.offerLink && !ehMini(x.productName) && !x.faixaPreco
+        && lojasAutorizadasRodada.has(String(x.shopId)) && mesmoProduto(p.productName, x.productName))
       .sort((a, b) => a.precoFinal - b.precoFinal)[0];
     if (melhor && melhor.precoFinal < p.precoFinal * 0.99 && String(melhor.itemId) !== String(p.itemId)) {
       console.log(`   🔁 Mais barato em outra loja: ${p.productName.slice(0, 40)} R$ ${p.precoFinal} → R$ ${melhor.precoFinal} (${lojasAutorizadasRodada.get(String(melhor.shopId))})`);
       Object.assign(p, { itemId: melhor.itemId, shopId: melhor.shopId, shopName: melhor.shopName, offerLink: melhor.offerLink,
-        imageUrl: melhor.imageUrl || p.imageUrl, precoFinal: melhor.precoFinal, priceDiscountRate: melhor.priceDiscountRate });
+        imageUrl: melhor.imageUrl || p.imageUrl, precoFinal: melhor.precoFinal, priceDiscountRate: melhor.priceDiscountRate,
+        priceMin: melhor.priceMin, priceMax: melhor.priceMax, faixaPreco: null });
     }
   } catch (e) { console.log(`   ⚠️  Comparação entre lojas: ${e.message}`); }
 }
@@ -145,10 +168,11 @@ async function coletarCandidatos(config, opcoes = {}) {
   const motivos = { repetido: 0, caroVsGrupo: 0, caroVsHistorico: 0 };
   const considerar = (lista) => {
     for (const p of lista) {
-      p.precoFinal = Number(p.priceMin ?? p.price ?? 0);
+      aplicarPreco(p);
       if (!lojasOk.has(String(p.shopId))) continue; // regra: só lojas autorizadas
+      if (ehMini(p.productName)) continue; // mini/amostra ela quase nunca posta
       if (!p.offerLink || !p.precoFinal) continue;
-      const { menor, dias } = registrarPreco(hist, String(p.itemId), p.precoFinal);
+      const { menor, dias } = registrarPreco(hist, `v2:${p.itemId}`, p.precoFinal);
       if (p.precoFinal > f.precoMaximo) continue;
       if (Number(p.ratingStar || 5) < f.notaMinima) continue;
       // 1) Não repetir: nem o mesmo anúncio, nem o mesmo produto em outro anúncio (a não ser que tenha baixado)
@@ -319,7 +343,7 @@ async function rodadaInterna(config, grupoId, opcoes) {
 
   const enviados = lerEnviados();
   for (const { produto, mensagem } of itens) {
-    await enviar(grupoId, mensagem, produto.imageUrl);
+    await enviarRascunho(grupoId, produto, mensagem);
     enviados[produto.itemId] = { ts: Date.now(), preco: produto.precoFinal };
     enviados[chaveNome(produto.productName)] = { ts: Date.now(), preco: produto.precoFinal };
     salvarEnviados(enviados);
@@ -485,12 +509,13 @@ async function tratarLinks(grupoId, texto, msg) {
       await enviar(grupoId, '⚠️ Não encontrei esse produto no programa de afiliados da Shopee.', null, msg);
       continue;
     }
-    p.precoFinal = Number(p.priceMin ?? p.price ?? 0);
+    aplicarPreco(p);
     const pg = precosDaPagina[String(p.itemId)] || precoPeloNome(p.productName);
     if (pg?.esgotado) { console.log(`   ⏭️  Esgotado, pulei: ${p.productName.slice(0, 50)}`); continue; }
     if (pg) {
       // O preço que aparece na página é o que a cliente vai ver: ele manda
       if (pg.cartao > 0) p.precoFinal = pg.cartao;
+      if (pg.cartao > 0 || pg.pix > 0) p.precoDaPagina = true;
       p.precoPix = pg.pix || 0;
       p.precoCartao = pg.cartao || 0;
       // Só achou o preço do Pix na página: o preço normal (cartão) é o da API
@@ -520,7 +545,7 @@ async function tratarLinks(grupoId, texto, msg) {
     }
     for (const { produto, mensagem } of itens) {
       if (cancelado(minhaGeracao)) return;
-      await enviar(grupoId, mensagem, produto.imageUrl, produtos.length <= 3 ? msg : undefined);
+      await enviarRascunho(grupoId, produto, mensagem, produtos.length <= 3 ? msg : undefined);
       total++;
       await new Promise((r) => setTimeout(r, 3000 + Math.random() * 3000));
     }
@@ -558,9 +583,10 @@ async function tratarListaRelampago(grupoId, shopId, link, lojas, config, msg) {
   for (const it of lista.itens.slice(0, max)) {
     const p = await buscarProdutoPorId(it).catch(() => null);
     if (!p?.offerLink) continue;
-    const precoApi = Number(p.priceMin ?? p.price ?? 0);
+    const precoApi = aplicarPreco(p).precoFinal;
     // Usa o preço relâmpago só se fizer sentido (menor ou igual ao preço normal)
     p.precoFinal = it.precoRelampago && (!precoApi || it.precoRelampago <= precoApi) ? it.precoRelampago : precoApi;
+    if (p.precoFinal !== precoApi) p.faixaPreco = null; // preço relâmpago do próprio item
     produtos.push(p);
   }
   if (!produtos.length) {
@@ -583,7 +609,7 @@ async function tratarListaRelampago(grupoId, shopId, link, lojas, config, msg) {
     }
     for (const { produto, mensagem } of itens) {
       if (cancelado(minhaGeracao)) return true;
-      await enviar(grupoId, mensagem, produto.imageUrl);
+      await enviarRascunho(grupoId, produto, mensagem);
       await new Promise((r) => setTimeout(r, 3000 + Math.random() * 3000));
     }
   }
@@ -614,8 +640,8 @@ async function buscarProdutoEspecifico(grupoId, termo, todasAsLojas, msg) {
   for (const ordem of [1, 4]) lista.push(...(await buscarProdutos({ palavraChave: termo, ordem, limite: 50 }).catch(() => [])));
   const nota = (p) => palavras.filter((w) => p.productName.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().includes(w)).length / (palavras.length || 1);
   lista = lista
-    .map((p) => ({ ...p, precoFinal: Number(p.priceMin ?? p.price ?? 0) }))
-    .filter((p) => p.precoFinal > 0 && p.offerLink && (todasAsLojas || lojas.has(String(p.shopId))) && nota(p) >= 0.75)
+    .map((p) => aplicarPreco({ ...p }))
+    .filter((p) => p.precoFinal > 0 && p.offerLink && (ehMini(termo) || !ehMini(p.productName)) && (todasAsLojas || lojas.has(String(p.shopId))) && nota(p) >= 0.75)
     .sort((a, b) => a.precoFinal - b.precoFinal);
   if (!lista.length) {
     await enviar(grupoId, `🤷‍♀️ Não achei "${termo}"${todasAsLojas ? '' : ' nas suas lojas autorizadas'}. Se quiser, me peça para procurar em qualquer loja.`, null, msg);
@@ -626,7 +652,7 @@ async function buscarProdutoEspecifico(grupoId, termo, todasAsLojas, msg) {
   let itens;
   try { itens = await escreverEscolhidos([p], { modelo: config.modeloClaude, modo: modoRedator(config) }); }
   catch { itens = [{ produto: p, mensagem: mensagemSimples(p) }]; }
-  for (const { produto, mensagem } of itens) await enviar(grupoId, mensagem, produto.imageUrl, msg);
+  for (const { produto, mensagem } of itens) await enviarRascunho(grupoId, produto, mensagem, msg);
 }
 
 async function atenderPedido(grupoId, texto, msg) {
