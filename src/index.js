@@ -105,9 +105,12 @@ function aplicarPreco(p) {
 }
 
 
-/** Manda o rascunho e, se o anúncio tiver opções de preços diferentes, avisa para conferir. */
-async function enviarRascunho(grupoId, produto, mensagem, responderA) {
-  // Abre o produto no Chrome do tablet, como uma pessoa, e usa o preço que aparece lá
+/**
+ * Manda o rascunho. Antes, abre o produto no Chrome do tablet e usa o preço que aparece lá.
+ * Anúncio com várias opções de preço (mini, tamanhos, kits) sem preço claro na página:
+ * nas rodadas automáticas é PULADO (melhor não mandar do que mandar preço errado).
+ */
+async function enviarRascunho(grupoId, produto, mensagem, responderA, { pularIncerto = false } = {}) {
   if (!produto.precoDaPagina && lerConfig().navegador !== false) {
     const pg = await precoNaPagina(produto.productLink || produto.offerLink).catch(() => null);
     if (pg && !pg.faixa && (pg.pix || pg.cartao)) {
@@ -121,14 +124,18 @@ async function enviarRascunho(grupoId, produto, mensagem, responderA) {
     } else if (!pg) console.log(`   👀 Não abri a página no Chrome: ${motivoChrome() || 'sem resposta'}`);
     else console.log('   👀 Página aberta, mas sem preço do Pix (ou com várias opções).');
   }
-  const enviada = await enviar(grupoId, mensagem, produto.imageUrl, responderA);
   const f = produto.faixaPreco;
-  if (f && !produto.precoDaPagina) {
-    const nome = String(produto.productName || '').slice(0, 60);
-    await enviar(grupoId, `⚠️ Confira o preço: o anúncio "${nome}" tem opções de ${reais(f.min)} a ${reais(f.max)} (pode ter mini ou kit). `
-      + `Usei ${reais(produto.precoFinal)}, o ${f.usou === 'maior' ? 'tamanho normal' : 'preço de 1 unidade'}. Abra o link e ajuste se precisar.`, null, enviada || undefined).catch(() => {});
+  if (f && pularIncerto && !produto.precoDaPagina) {
+    console.log(`   ⏭️  Pulei (várias opções de ${reais(f.min)} a ${reais(f.max)}, sem preço claro): ${String(produto.productName).slice(0, 50)}`);
+    return null;
   }
-  return enviada;
+  const enviada = await enviar(grupoId, mensagem, produto.imageUrl, responderA);
+  if (f) {
+    const nome = String(produto.productName || '').slice(0, 60);
+    await enviar(grupoId, `⚠️ Confira a opção: o anúncio "${nome}" tem opções de ${reais(f.min)} a ${reais(f.max)} (tamanhos, mini ou kits). `
+      + `Usei ${reais(produto.precoFinal)}${produto.precoDaPagina ? ', o preço que aparece na página' : ''}. Abra o link e veja se é a opção certa.`, null, enviada || undefined).catch(() => {});
+  }
+  return enviada || true;
 }
 
 /** Tamanhos do nome (ex.: "50ml", "125g") para não confundir versões. */
@@ -197,7 +204,7 @@ async function coletarCandidatos(config, opcoes = {}) {
       if (!lojasOk.has(String(p.shopId))) continue; // regra: só lojas autorizadas
       if (ehMini(p.productName)) continue; // mini/amostra ela quase nunca posta
       if (!p.offerLink || !p.precoFinal) continue;
-      const { menor, dias } = registrarPreco(hist, `v2:${p.itemId}`, p.precoFinal);
+      const { menor, dias } = registrarPreco(hist, `v3:${p.itemId}`, p.precoFinal);
       if (p.precoFinal > f.precoMaximo) continue;
       if (Number(p.ratingStar || 5) < f.notaMinima) continue;
       // 1) Não repetir: nem o mesmo anúncio, nem o mesmo produto em outro anúncio (a não ser que tenha baixado)
@@ -369,7 +376,7 @@ async function rodadaInterna(config, grupoId, opcoes) {
 
   const enviados = lerEnviados();
   for (const { produto, mensagem } of itens) {
-    await enviarRascunho(grupoId, produto, mensagem);
+    if (!(await enviarRascunho(grupoId, produto, mensagem, undefined, { pularIncerto: true }))) continue;
     enviados[produto.itemId] = { ts: Date.now(), preco: produto.precoFinal };
     enviados[chaveNome(produto.productName)] = { ts: Date.now(), preco: produto.precoFinal };
     salvarEnviados(enviados);

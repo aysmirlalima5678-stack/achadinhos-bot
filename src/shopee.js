@@ -290,13 +290,12 @@ export function ehMini(nome) {
 
 /**
  * Preço a usar para o anúncio. A Shopee só informa o menor e o maior preço das opções.
- * Quando há opções com preços bem diferentes (ex.: mini + tamanho normal), o menor costuma
- * ser o mini: usamos o maior (tamanho normal) e marcamos para ela conferir.
+ * Usa sempre o MENOR (o que aparece em destaque na página) e marca a faixa quando há opções
+ * com preços bem diferentes (mini, tamanhos, kits) para o robô conferir na página.
  */
 export function precoDoAnuncio(p) {
   const min = Number(p.priceMin ?? p.price ?? 0);
   const max = Number(p.priceMax ?? 0);
-  if (!(max > min * 1.15) || !min) return { preco: min || max, faixa: null };
-  const kit = PALAVRAS_KIT.test(String(p.productName || ''));
-  return { preco: kit ? min : max, faixa: { min, max, usou: kit ? 'menor' : 'maior' } };
+  if (!min) return { preco: max, faixa: null };
+  return { preco: min, faixa: max > min * 1.15 ? { min, max } : null };
 }
