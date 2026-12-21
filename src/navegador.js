@@ -102,9 +102,29 @@ async function listaDeAbas() {
   return (await r.json()).filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
 }
 
-/** Consegue uma aba já indo para o link. Tenta 3 jeitos (o Chrome do Android não aceita todos). */
+/**
+ * Jeito principal: pede ao Android para abrir o link no Chrome, NA FRENTE da tela (como uma pessoa tocando no link).
+ * Usa sempre a mesma aba do robô (para não acumular abas).
+ */
+async function abrirPelaTela(url) {
+  const antes = new Map((await listaDeAbas()).map((t) => [t.id, t.url]));
+  const r = await adb([...DISPOSITIVO, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', `'${url.replace(/'/g, '')}'`,
+    '-n', 'com.android.chrome/com.google.android.apps.chrome.Main', '-e', 'com.android.browser.application_id', 'achadinhos-robo']);
+  if (!r.ok || /Error/i.test(r.saida)) throw new Error(`am start: ${r.saida.slice(0, 120)}`);
+  for (let i = 0; i < 20; i++) {
+    await esperar(1000);
+    const abas = await listaDeAbas();
+    const nova = abas.find((t) => !antes.has(t.id) && t.url && t.url !== 'about:blank')
+      || abas.find((t) => antes.has(t.id) && antes.get(t.id) !== t.url && /shopee|^http/i.test(t.url));
+    if (nova) return { ws: nova.webSocketDebuggerUrl, id: nova.id, criada: false, navegar: false };
+  }
+  throw new Error('o Chrome não mostrou a aba do link');
+}
+
+/** Consegue uma aba já indo para o link. Tenta 4 jeitos (o Chrome do Android não aceita todos). */
 async function abrirAba(url) {
   const erros = [];
+  try { return await abrirPelaTela(url); } catch (e) { erros.push(`0: ${e.message}`); }
   // 1) Pedido direto de aba nova
   try {
     const r = await fetch(`${BASE}/json/new?${encodeURI(url)}`, { method: 'PUT', signal: AbortSignal.timeout(8000) });
