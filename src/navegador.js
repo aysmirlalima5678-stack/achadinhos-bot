@@ -171,8 +171,31 @@ async function fecharAba(id) {
   }
 }
 
+// Lê o texto visível; se não tiver preço, lê também o texto escondido atrás de fotos/janelas
+const LER_TEXTO = `function () {
+  let t = document.body.innerText || '';
+  if (!/no\\s+Pix|sem\\s+cupom/i.test(t)) {
+    const partes = [];
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: (n) => /^(SCRIPT|STYLE|NOSCRIPT)$/.test(n.parentNode && n.parentNode.nodeName) ? 2 : 1 });
+    while (w.nextNode() && partes.length < 4000) { const v = w.currentNode.nodeValue.trim(); if (v) partes.push(v); }
+    t = t + '\\n' + partes.join(' ');
+  }
+  return t.slice(0, 12000);
+}`;
+
+// Fecha foto grande / janela na frente (botão de fechar) e rola a página para baixo
+const FECHAR_E_ROLAR = `function (volta) {
+  const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const fechar = [...document.querySelectorAll('button, [role=button], div, span, svg, i')].filter((e) => {
+    const rot = ((e.getAttribute('aria-label') || '') + ' ' + (e.className && e.className.baseVal !== undefined ? e.className.baseVal : e.className || '') + ' ' + (e.textContent || '').trim().slice(0, 3)).toLowerCase();
+    return vis(e) && (/close|fechar|dismiss/.test(rot) || /^[×✕x]$/.test((e.textContent || '').trim()));
+  });
+  if (fechar.length) fechar[0].click();
+  if (volta >= 3) window.scrollBy(0, Math.round(window.innerHeight * 0.6));
+}`;
+
 /** Abre a página no Chrome do tablet e devolve { pix, cartao, faixa, texto } (ou null se não deu). */
-export async function precoNaPagina(url, { espera = 25000 } = {}) {
+export async function precoNaPagina(url, { espera = 35000 } = {}) {
   if (!url || !(await prepararChrome())) return null;
   let aba;
   try { aba = await abrirAba(url); }
@@ -186,14 +209,22 @@ export async function precoNaPagina(url, { espera = 25000 } = {}) {
     const fim = Date.now() + espera;
     let texto = '';
     let precos = { pix: 0, cartao: 0, faixa: false };
+    let volta = 0;
     while (Date.now() < fim) {
       await esperar(2000);
+      volta++;
       const r = await conversa.chamar('Runtime.evaluate', {
-        expression: `(${aba.navegar} && window.__robo) || !document.body ? "" : document.body.innerText.slice(0, 6000)`, returnByValue: true });
+        expression: `(${aba.navegar} && window.__robo) || !document.body ? "" : (${LER_TEXTO})()`, returnByValue: true });
       texto = r?.result?.result?.value || '';
       precos = lerPrecosDoTexto(texto);
       if (precos.pix || precos.cartao) break;
       if (precos.faixa && /no\s+Pix/i.test(texto)) break; // várias opções: não adianta esperar
+      // Como uma pessoa: fecha foto/janela que estiver na frente e rola a página para baixo
+      if (volta >= 2 && texto) {
+        await conversa.chamar('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }).catch(() => {});
+        await conversa.chamar('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }).catch(() => {});
+        await conversa.chamar('Runtime.evaluate', { expression: `(${FECHAR_E_ROLAR})(${volta})` }).catch(() => {});
+      }
     }
     return { ...precos, texto };
   } catch (e) {
