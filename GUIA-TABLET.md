@@ -154,3 +154,13 @@ No **Crônicas da Milla**, escreva do seu jeito. Exemplos:
 - "quais lojas tão na lista?" · perguntas sobre produtos e skincare
 - **parar** · **teste claude**
 Mensagens curtas como "ok", "obrigada" e "kkk" são ignoradas.
+
+## Login do Claude (token de longa duração)
+O login normal do Claude Code expira. Para o robô, use um token de longa duração (vale cerca de 1 ano):
+1. Pare o robô (CTRL e depois c, duas vezes) até aparecer `~ $`.
+2. `proot-distro login ubuntu` e depois `claude setup-token`
+3. Abra o link que aparecer no navegador, entre na sua conta do Claude e autorize. Cole o código de volta no Termux.
+4. Vai aparecer um token que começa com `sk-ant-oat01-`. Copie (não mande para ninguém).
+5. `cd /root/achadinhos-bot && nano .env` e acrescente uma linha no final:
+   `CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-...` (cole o seu token). Salve: CTRL+o, Enter, CTRL+x.
+6. `exit` e ligue o robô com `./robo.sh`. No grupo, escreva **teste claude**.

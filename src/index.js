@@ -286,6 +286,8 @@ async function rodada(opcoes = {}) {
   try { await rodadaInterna(config, grupoId, opcoes); } finally { rodadaEmAndamento = false; }
 }
 
+const finalizarSemItens = () => console.log('Nenhuma oferta nesta rodada (login do Claude expirado).');
+
 async function rodadaInterna(config, grupoId, opcoes) {
   console.log(`\n⏰ ${new Date().toLocaleString('pt-BR', { timeZone: FUSO })}: buscando ofertas${opcoes.manual ? ' (pedido no grupo)' : ''}...`);
   falhaDoClaude = null;
@@ -300,6 +302,11 @@ async function rodadaInterna(config, grupoId, opcoes) {
     ultimoAvisoFalha = Date.now();
     // Só diz "limite" quando o erro fala isso com todas as letras; senão mostra o motivo real
     const limite = /usage limit|limit reached|hit your limit|rate[ _-]?limit|too many requests|\b429\b|limite de uso/i.test(falhaDoClaude);
+    const login = /authenticate|auth login|setup-token|oauth|\/login|not logged in|invalid api key/i.test(falhaDoClaude);
+    if (login) {
+      await enviar(grupoId, '⚠️ Rodada sem ofertas: o *login do Claude no tablet expirou*. É preciso gerar um token novo (claude setup-token) e colocar no .env do robô. Veja o guia, parte "Login do Claude".').catch(() => {});
+      return finalizarSemItens();
+    }
     await enviar(grupoId, limite
       ? `⚠️ Rodada sem ofertas: o limite de uso do seu Claude acabou por agora.\n\nMotivo: ${falhaDoClaude.slice(0, 200)}`
       : `⚠️ Rodada sem ofertas: o Claude do tablet deu erro.\n\nMotivo: ${falhaDoClaude.slice(0, 300)}\n\nEscreva *teste claude* aqui para testar.`).catch(() => {});
