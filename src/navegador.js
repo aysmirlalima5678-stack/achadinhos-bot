@@ -216,7 +216,7 @@ const FECHAR_E_ROLAR = `function (volta) {
 }`;
 
 /** Abre a página no Chrome do tablet e devolve { pix, cartao, faixa, texto } (ou null se não deu). */
-export async function precoNaPagina(url, { espera = 35000, tamanho = '' } = {}) {
+export async function precoNaPagina(url, { espera = 35000, tamanho = '', aceitar = null } = {}) {
   if (!url || !(await prepararChrome())) return null;
   let aba;
   try { aba = await abrirAba(url); }
@@ -231,6 +231,7 @@ export async function precoNaPagina(url, { espera = 35000, tamanho = '' } = {}) 
     let texto = '';
     let precos = { pix: 0, cartao: 0, faixa: false };
     let volta = 0;
+    const vistos = []; // todos os preços que apareceram (para escolher o mais perto do esperado)
     while (Date.now() < fim) {
       await esperar(2000);
       volta++;
@@ -238,7 +239,16 @@ export async function precoNaPagina(url, { espera = 35000, tamanho = '' } = {}) 
         expression: `(${aba.navegar} && window.__robo) || !document.body ? "" : (${LER_TEXTO})()`, returnByValue: true });
       texto = r?.result?.result?.value || '';
       precos = lerPrecosDoTexto(texto);
-      if (precos.pix || precos.cartao) break;
+      if (precos.pix || precos.faixaPix) vistos.push({ pix: precos.pix, cartao: precos.cartao, faixaPix: precos.faixaPix, faixaCartao: precos.faixaCartao });
+      // Preço único: aceita se estiver perto do esperado (senão pode ser mini/kit: tenta outra opção)
+      if (precos.pix && (!aceitar || aceitar(precos.pix))) break;
+      if (!precos.pix && precos.cartao && !precos.faixa) break;
+      if (precos.pix && aceitar && volta >= 2) {
+        const r3 = await conversa.chamar('Runtime.evaluate', { expression: `(${ESCOLHER_OPCAO})(${JSON.stringify(tamanho)})`, returnByValue: true }).catch(() => null);
+        if (r3?.result?.result?.value) console.log(`   👆 ${r3.result.result.value} (Pix ${precos.pix} fora do esperado)`);
+        if (volta >= 7) break;
+        continue;
+      }
       // Várias opções: tenta escolher a do tamanho certo (como uma pessoa); depois de ~14s aceita a faixa
       if (precos.faixa && volta >= 7 && precos.faixaPix) break;
       if (precos.faixa && volta >= 2) {
@@ -253,7 +263,7 @@ export async function precoNaPagina(url, { espera = 35000, tamanho = '' } = {}) 
         await conversa.chamar('Runtime.evaluate', { expression: `(${FECHAR_E_ROLAR})(${volta})` }).catch(() => {});
       }
     }
-    return { ...precos, texto };
+    return { ...precos, texto, vistos };
   } catch (e) {
     ultimoErro = e.message;
     return null;

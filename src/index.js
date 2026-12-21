@@ -113,11 +113,33 @@ function aplicarPreco(p) {
 async function enviarRascunho(grupoId, produto, mensagem, responderA, { pularIncerto = false } = {}) {
   if (!produto.precoDaPagina && lerConfig().navegador !== false) {
     const tamanho = (String(produto.productName).match(/\d+(?:[.,]\d+)?\s?(?:ml|g)\b/i) || [''])[0];
-    const pg = await precoNaPagina(produto.productLink || produto.offerLink, { tamanho }).catch(() => null);
+    // Referência: o preço do cartão (da Shopee, ou o que ela já postou). O Pix tem que ficar perto dele:
+    // muito mais barato = mini; mais caro = kit.
+    const ref = !produto.faixaPreco && produto.precoFinal > 0 ? { valor: produto.precoFinal, min: 0.65, max: 1.05 }
+      : produto.precoPostado > 0 ? { valor: produto.precoPostado, min: 0.6, max: 1.3 } : null;
+    const aceitar = ref ? (v) => v >= ref.valor * ref.min && v <= ref.valor * ref.max : null;
+    const pg = await precoNaPagina(produto.productLink || produto.offerLink, { tamanho, aceitar }).catch(() => null);
     let pix = 0, cartao = 0;
-    if (pg && !pg.faixa && (pg.pix || pg.cartao)) { pix = pg.pix; cartao = pg.cartao; }
+    if (pg && ref) {
+      // Escolhe, entre tudo que apareceu na página, o Pix mais perto do esperado
+      const cands = [];
+      for (const v of pg.vistos || []) {
+        if (v.pix) cands.push({ pix: v.pix, cartao: v.cartao });
+        if (v.faixaPix) cands.push({ pix: v.faixaPix.min, cartao: v.faixaCartao?.min || 0 }, { pix: v.faixaPix.max, cartao: v.faixaCartao?.max || 0 });
+      }
+      const alvo = ref.valor * 0.9;
+      const bom = cands.filter((c) => aceitar(c.pix)).sort((a, b) => Math.abs(a.pix - alvo) - Math.abs(b.pix - alvo))[0];
+      if (bom) {
+        pix = bom.pix;
+        const cartaoOk = bom.cartao >= bom.pix && bom.cartao <= ref.valor * 1.15;
+        cartao = cartaoOk ? bom.cartao : (!produto.faixaPreco ? produto.precoFinal : Math.max(bom.pix, bom.cartao));
+        if (produto.faixaPreco) produto.faixaPreco = { ...produto.faixaPreco, escolhido: true };
+      } else if (cands.length) {
+        console.log(`   🚫 Pix da página (${cands.map((c) => c.pix).join(', ')}) longe do esperado (~${reais(ref.valor)}): parece mini/kit, não usei.`);
+      }
+    } else if (pg && !pg.faixa && (pg.pix || pg.cartao)) { pix = pg.pix; cartao = pg.cartao; }
     else if (pg?.faixaPix) {
-      // Várias opções e não deu para escolher: usa o menor preço da faixa e avisa
+      // Várias opções, sem referência: usa o menor preço da faixa e avisa
       pix = pg.faixaPix.min;
       cartao = pg.faixaCartao?.min || Number(produto.priceMin || produto.precoFinal);
       produto.faixaPreco = { min: pg.faixaPix.min, max: pg.faixaPix.max, pix: true };
